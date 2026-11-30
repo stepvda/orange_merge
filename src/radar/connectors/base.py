@@ -184,7 +184,11 @@ class HttpSession:
         if wait > 0:
             time.sleep(wait)
 
-    def request(self, method: str, url: str, min_interval: float | None = None, **kwargs) -> requests.Response | None:
+    def request(self, method: str, url: str, min_interval: float | None = None,
+                allow_status: tuple[int, ...] = (), **kwargs) -> requests.Response | None:
+        """`allow_status` lists 4xx codes that are answers, not failures — EPO
+        OPS replies 404 to a search with no hits. They are returned to the
+        caller and never count toward the circuit breaker."""
         host = urlparse(url).netloc
         if host in self.tripped:
             return None
@@ -219,7 +223,7 @@ class HttpSession:
                 log.warning("%s %s -> %d, retrying in %ds", method, url, resp.status_code, wait)
                 time.sleep(wait)
                 continue
-            if resp.status_code >= 400:
+            if resp.status_code >= 400 and resp.status_code not in allow_status:
                 log.warning("%s %s -> %d (giving up)", method, url, resp.status_code)
                 self._record_failure(host)
                 return None

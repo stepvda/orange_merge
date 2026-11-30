@@ -143,9 +143,17 @@ class GitHubReposConnector(Connector):
         window = int(self.params.get("since_days", since_days))
         start = reference_date - dt.timedelta(days=window)
 
+        # Sorted by stars, not by last update. Probed 2026-11-30: "updated"
+        # surfaces whichever small repository was touched last (a 13-star port
+        # ahead of Eclipse Ditto for "digital twin"), which measures commit
+        # timing rather than what is being built in earnest.
+        sort = self.params.get("sort", "stars")
         for term in self.params.get("queries") or []:
-            query = f'{term} pushed:>{start.isoformat()} stars:>={min_stars}'
-            resp = self.get(endpoint, params={"q": query, "sort": "updated", "per_page": per_page},
+            # Quoted, so a multi-word term is a phrase rather than any-of-words.
+            phrase = term if term.startswith('"') or " " not in term else f'"{term}"'
+            query = f'{phrase} pushed:>{start.isoformat()} stars:>={min_stars}'
+            resp = self.get(endpoint, params={"q": query, "sort": sort, "order": "desc",
+                                              "per_page": per_page},
                             headers={"Authorization": f"Bearer {token}",
                                      "Accept": "application/vnd.github+json"})
             if resp is None:

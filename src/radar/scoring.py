@@ -641,7 +641,13 @@ def next_state(cfg: Config, topic: dict, signals: list[dict], components: dict[s
     if meets_promotion:
         if current in ("candidate", "watchlist", "dormant"):
             return "active", f"met promotion thresholds ({detail})"
-        if current == "fading" and components.get("novelty_momentum", 50) > 50:
+        # Recovery needs FRESH evidence, not only positive momentum. Without the
+        # recency test a topic silent for a period but with momentum > 50 went
+        # active -> fading on one run (silent) and fading -> active on the next
+        # (momentum), flipping on every scoring run (found 2026-11-30: OS073,
+        # OS075, OS059, OS032 and OS057 alternated across three runs that day).
+        if (current == "fading" and components.get("novelty_momentum", 50) > 50
+                and periods_silent < int(life["fading_after_periods"])):
             return "active", f"momentum recovered ({detail})"
         if current == "active" and periods_silent >= int(life["fading_after_periods"]):
             return "fading", f"no new signal for {periods_silent} period(s)"

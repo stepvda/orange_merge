@@ -159,7 +159,29 @@ def build_queries(cfg: Config, spec: dict[str, Any]) -> list[str]:
     syntax — GDELT and Google News want a quoted phrase with a qualifier, arXiv
     wants `all:"…"` — and encoding that here keeps the connectors unchanged.
     """
-    template = spec.get("template") or '"{term}"'
+    return [query for query, _ in build_tagged_queries(cfg, spec)]
+
+
+def build_tagged_queries(cfg: Config, spec: dict[str, Any]) -> list[tuple[str, str | None]]:
+    """(query, tag) pairs. The tag names the template that produced the query.
+
+    A spec carries either one `template` (tag None) or `templates`, a mapping
+    of tag -> template. The second form exists for the market-ACTION feeds: the
+    same taxonomy term is searched once per kind of action (funding round,
+    acquisition, partnership, launch), and the tag travels with every item the
+    query returns as `attributes.event_kind`, so a signal records which kind of
+    action it was collected as evidence of.
+
+    With `templates`, `max_queries` caps the terms PER TEMPLATE, so every kind
+    of action covers the same balanced sample of the vocabulary. Queries are
+    emitted term-major (all kinds for the first term, then the next) so a
+    host-level failure part-way through still leaves every kind represented.
+    """
+    templates: dict[str | None, str]
+    if spec.get("templates"):
+        templates = {str(tag): str(tpl) for tag, tpl in dict(spec["templates"]).items()}
+    else:
+        templates = {None: spec.get("template") or '"{term}"'}
     terms = taxonomy_terms(cfg, spec)
 
     limit = spec.get("max_queries")
@@ -174,7 +196,7 @@ def build_queries(cfg: Config, spec: dict[str, Any]) -> list[str]:
             )
             terms = terms[:limit]
 
-    return [template.format(term=term) for term in terms]
+    return [(template.format(term=term), tag) for term in terms for tag, template in templates.items()]
 
 
 def build_cpv_groups(cfg: Config, spec: dict[str, Any]) -> list[dict[str, Any]]:
@@ -210,6 +232,26 @@ def build_cpv_groups(cfg: Config, spec: dict[str, Any]) -> list[dict[str, Any]]:
     return groups
 
 
+def build_cpc_groups(cfg: Config, spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """CPC groups from the `cpc` subsets the technology vocabulary carries.
+
+    One group per technology, so whatever a patent search returns for a group
+    is attributable to that technology without reclassifying it. The trailing
+    slash the vocabulary uses for a main group ("H04W16/") is dropped: EPO OPS
+    reads "H04W16" as the whole main group and rejects the slash form.
+    """
+    groups: list[dict[str, Any]] = []
+    for item in cfg.technologies:
+        codes = [str(c).strip().rstrip("/") for c in (item.get("cpc") or [])]
+        codes = list(dict.fromkeys(c for c in codes if c))
+        if codes:
+            groups.append({"label": item.id, "cpc": codes, "technology": item.id})
+    limit = spec.get("max_groups")
+    if limit is not None and len(groups) > int(limit):
+        groups = groups[: int(limit)]
+    return groups
+
+
 def _normalise_cpv(code: Any) -> str:
     """Zero-pad a CPV hint to the eight digits the procurement APIs require.
 
@@ -235,18 +277,23 @@ def expand_source_params(cfg: Config, source: dict[str, Any]) -> dict[str, Any]:
     and a replay must be able to expand the same source again.
     """
     params = source.get("params") or {}
-    if not any(k in params for k in ("queries_from_taxonomy", "cpv_from_taxonomy")):
+    if not any(k in params for k in ("queries_from_taxonomy", "cpv_from_taxonomy", "cpc_from_taxonomy")):
         return source
 
     expanded = dict(params)
 
     spec = params.get("queries_from_taxonomy")
     if spec:
-        generated = build_queries(cfg, spec if isinstance(spec, dict) else {})
+        tagged = build_tagged_queries(cfg, spec if isinstance(spec, dict) else {})
         literal = list(params.get("queries") or [])
         seen = {q.lower() for q in literal}
+        generated = [q for q, _ in tagged]
         merged = literal + [q for q in generated if q.lower() not in seen]
         expanded["queries"] = merged
+        tags = {q: tag for q, tag in tagged if tag}
+        if tags:
+            # Connectors read this to stamp `event_kind` on what each query returns.
+            expanded["query_tags"] = {**(params.get("query_tags") or {}), **tags}
         log.info("%s: %d literal + %d taxonomy queries = %d",
                  source.get("id"), len(literal), len(merged) - len(literal), len(merged))
 
@@ -259,5 +306,12 @@ def expand_source_params(cfg: Config, source: dict[str, Any]) -> dict[str, Any]:
         expanded["cpv_groups"] = merged
         log.info("%s: %d literal + %d taxonomy CPV groups = %d",
                  source.get("id"), len(literal), len(merged) - len(literal), len(merged))
+
+    # `cpc_from_taxonomy: {}` is the normal form, so test presence, not truth.
+    if "cpc_from_taxonomy" in params:
+        spec = params.get("cpc_from_taxonomy")
+        expanded["cpc_groups"] = list(params.get("cpc_groups") or []) + build_cpc_groups(
+            cfg, spec if isinstance(spec, dict) else {})
+        log.info("%s: %d CPC groups", source.get("id"), len(expanded["cpc_groups"]))
 
     return {**source, "params": expanded}

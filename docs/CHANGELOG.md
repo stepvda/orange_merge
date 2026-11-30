@@ -6,6 +6,102 @@ features that exposed them.
 
 ---
 
+## Patents: EPO Open Patent Services
+
+**Added (2026-11-30).** The `patents` source, catalogued since the first
+release and blocked on EPO registration, is live with `EPO_OPS_KEY` and
+`EPO_OPS_SECRET` in `.env` (OAuth client credentials, free fair-use tier).
+New connector `src/radar/connectors/patents.py`, two passes per refresh:
+
+* **Orange pass.** `pa=orange` restricted to each technology's curated CPC
+  subset from `config/taxonomy/technologies.yaml` (new `cpc_from_taxonomy`
+  expansion, 44 groups), three-year window. Items carry
+  `attributes.orange_applicant: true` and the technology id. This is the input
+  the `technology_ownership` right-to-win weight (0.08) was designed for; it is
+  **not yet wired into scoring**, which still uses the `orange_asset` prior.
+* **Market pass.** Taxonomy technology terms and synonyms as title/abstract
+  phrases (`ta="…"`), one-year window, 40 searches: who is filing on each
+  technology now. Typed `technology_maturity`, tier 1.
+
+Found while probing, and handled in the connector:
+
+* `pa=orange` is a word match. Of 100 hits since 2025, 65 were Orange [FR]; the
+  rest were orange-juice, "Orange Electronic" and "Woodward L'Orange". Only the
+  applicant names in `orange_applicants` count.
+* A "/" inside a phrase ("Private 5G / LTE") makes OPS return HTTP 500, so terms
+  are cut at the slash.
+* **OPS answers an empty search with HTTP 404.** The session counted it as a
+  failure, and the first live refresh would have tripped the circuit breaker
+  on its second empty search and lost the rest of the source.
+  `HttpSession.request` now takes `allow_status`, codes that are answers rather
+  than failures.
+* One invention is published as WO, EP, US…; one publication per family is kept.
+* Each item stays in one language: Orange's FR filings are stored as French,
+  and a non-European abstract under an English title is dropped.
+* The search quota is five a minute, so the source is paced at 12.5 s: about
+  18 minutes of collection per refresh.
+
+Live smoke test (two CPC groups, two terms): 71 Orange filings and 35 market
+patents, from Cisco, HPE and ETRI among others.
+
+---
+
+## Market-action sources: what the market does, not only what it says
+
+**Added (2026-11-30).** Zane's review of market pull pointed out that the news
+feeds count how much a topic is *talked about*, not what the market is *doing*.
+Four sources now collect supply-side action: funding rounds, M&A, partnerships
+and pilots, and product launches.
+
+* **`google_news_actions` (EN, FR, DE).** The same taxonomy terms, searched
+  once per kind of action through a new `templates` form of
+  `queries_from_taxonomy`. Each query is tagged, and every item it returns
+  carries `attributes.event_kind` (`funding`, `m_and_a`, `partnership`,
+  `launch`). The tag records why an item was collected and is not checked
+  against the item's text. The signal type is still assigned by the classifier.
+* **SEC EDGAR, merger pass.** A second search over forms 425, S-4 and DEFM14A,
+  plus the 8-K item numbers on every filing. Item 2.01 (completed acquisition)
+  and the merger forms set `event_kind: m_and_a`. SC 13D (stakes above 5%) was
+  probed and returned nothing for taxonomy terms, so it is not queried.
+* **`pr_newswire`.** Seven industry feeds from PR Newswire's published list, at
+  tier 4: a company announcing its own deal is an interested party. GlobeNewswire
+  (HTTP 403 to automated clients) and Business Wire (empty feed) are not used.
+
+* **`adzuna_jobs` enabled** with credentials in `.env`. Two connector fixes:
+  postings were typed `buying_signal`, which the horizon rule reads as a tender
+  and would have made a space "Now" on one job ad. They are now `market_move`
+  with `event_kind: hiring`. Postings were also all stamped English; the
+  language now follows the market (GB en, FR fr, DE de, NL nl, ES es). 70
+  requests per refresh, paced at 2.6 s for the free tier's 25/min. Live test:
+  557 postings from 328 employers, 482 past the relevance gate.
+
+* **`github_repos` enabled** with `GITHUB_TOKEN` in `.env`. Search is now
+  sorted by stars rather than last update, and multi-word terms are quoted.
+  Technology synonyms are searched as well as labels, because labels alone
+  ("Private 5G / LTE") matched nothing for 21 of 38 technologies. Live test:
+  615 repositories, 527 past the relevance gate, 31 of 44 technologies covered.
+  Large general-purpose projects (TensorFlow, OpenCV) come in too; they enter
+  once, because of URL dedup.
+
+**Live test, 2026-11-30, scratch database:**
+
+| Source | Collected | Passed relevance gate | New to the corpus and relevant |
+|---|---:|---:|---:|
+| google_news_actions (EN) | 132 | 66 | 64 |
+| google_news_actions_fr | 37 | 7 | 7 |
+| google_news_actions_de | 19 | 7 | 5 |
+| sec_edgar (incl. merger pass) | 132 | 132 | 41, of which 38 tagged M&A |
+| pr_newswire | 96 | 52 | 52 |
+
+**Watch on the first refresh.** The action queries share `news.google.com` with
+the nine existing editions, and Google answered 429 during testing. The circuit
+breaker gives up a host for the refresh after two exhausted requests, so the
+action feeds are capped at 72 requests and paced at 2 s. Check `collect.errors`
+after the next refresh. `cadence_days` is not enforced by the refresh, so these
+sources run every time.
+
+---
+
 ## Market clusters: the radar groups countries the way Orange sells them
 
 **Added.** Orange Business supplied its cluster grouping (Karol Fic, 25 Aug 2026)

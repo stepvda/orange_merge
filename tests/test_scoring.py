@@ -268,6 +268,26 @@ def test_tier4_only_evidence_cannot_be_promoted(cfg):
     assert state != "active"
 
 
+def test_a_silent_topic_with_momentum_does_not_flip_between_runs(cfg):
+    """Found 2026-11-30: silent for one period but momentum > 50, a topic went
+    active -> fading on one run and fading -> active on the next, forever.
+    Scoring the same evidence twice must give the same state."""
+    signals = [signal(f"SIG-{i}", publisher=f"pub{i}.com", tier=1, days_ago=20) for i in range(5)]
+    components = {"evidence_quality": 90, "novelty_momentum": 70}
+    topic = {"state": "active", "first_seen": "2026-07-01"}
+    first, _ = next_state(cfg, topic, signals, components, REF, all_signals=signals)
+    second, _ = next_state(cfg, {**topic, "state": first}, signals, components, REF, all_signals=signals)
+    assert (first, second) == ("fading", "fading")
+
+
+def test_a_fading_topic_with_fresh_evidence_and_momentum_recovers(cfg):
+    signals = [signal(f"SIG-{i}", publisher=f"pub{i}.com", tier=1, days_ago=3) for i in range(5)]
+    topic = {"state": "fading", "first_seen": "2026-07-01"}
+    state, reason = next_state(cfg, topic, signals, {"evidence_quality": 90, "novelty_momentum": 70},
+                               REF, all_signals=signals)
+    assert state == "active", reason
+
+
 def test_a_long_silent_topic_goes_dormant(cfg):
     old = [signal("SIG-1", days_ago=200)]
     topic = {"state": "active", "first_seen": "2025-01-01"}

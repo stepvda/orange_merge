@@ -900,22 +900,47 @@ sources:
       is deliberate: funded projects are a multi-year leading indicator.
 
   - id: patents
-    label: Patent databases (EPO OPS / PatentsView / Google Patents)
+    label: Patents (EPO Open Patent Services)
     category: technology
     connector: patents
-    enabled: false
+    enabled: true
     default_tier: 1
-    terms_checked: pending
+    terms_checked: "EPO OPS fair-use terms (free tier, 4 GB/week)"
     cadence_days: 30
-    params: {}
+    # OPS allows five searches a minute ("search=green:5", probed 2026-11-30).
+    rate_limit_seconds: 12.5
+    params:
+      endpoint: "https://ops.epo.org/3.2/rest-services/published-data/search/biblio"
+      # Market pass: who is filing on each technology now. Labels first, then
+      # synonyms, as for GitHub. 40 searches at 12.5 s is about 8 minutes.
+      since_days: 365
+      results_per_query: 25
+      queries_from_taxonomy:
+        vocabularies: [technologies]
+        template: '{term}'
+        include_synonyms: true
+        max_queries: 40
+      # Orange pass: Orange's own filings per technology, joined through the
+      # curated CPC subsets in config/taxonomy/technologies.yaml (38 groups,
+      # about 8 minutes). Three years, because applications publish about
+      # 18 months after filing.
+      cpc_from_taxonomy: {}
+      orange_since_days: 1095
+      orange_results_per_query: 100
+      # `pa=orange` also matches orange-juice and "Orange Electronic"
+      # applicants; only these EPODOC names count as Orange.
+      orange_applicants: ["ORANGE [FR]", "ORANGE", "ORANGE SA [FR]", "ORANGE SA",
+                          "ORANGE BUSINESS SERVICES [FR]", "ORANGE BUSINESS SERVICES"]
     note: >-
       §2.5: Orange's own patent activity is a leading indicator and a stronger
-      right-to-win statement than a CRM overlap count. It is also the ONLY input
-      to the `technology_ownership` weight (0.08), which therefore scores zero
-      for every topic today. The technology vocabulary already carries the CPC
-      subsets the join needs, so the mapping is designed and waiting; what is
-      missing is EPO OPS registration or BigQuery credentials, which is a
-      procurement action rather than an engineering one.
+      right-to-win statement than a CRM overlap count. Enabled 2026-11-30 with
+      EPO_OPS_KEY / EPO_OPS_SECRET in .env (OAuth client credentials). The
+      market pass gives tier-1, dated technology-maturity evidence about who
+      is filing; the Orange pass tags Orange's own filings with
+      `orange_applicant` and the technology id, the input the
+      `technology_ownership` weight was designed for (not yet wired into
+      scoring). PatentsView and Google Patents were catalogued alongside but
+      are not needed: OPS covers US and CN publications through DOCDB.
 
   - id: ietf_datatracker
     label: IETF Datatracker (drafts and RFCs)
@@ -982,6 +1007,14 @@ sources:
     params:
       endpoint: "https://efts.sec.gov/LATEST/search-index"
       forms: "8-K,10-K,10-Q"
+      # Second pass, M&A filings (added 2026-11-30, Zane's market-action
+      # review). 425 = business-combination communication, S-4 = merger
+      # registration, DEFM14A = definitive merger proxy. SC 13D (stakes) was
+      # probed and returned nothing for taxonomy terms, so it is not queried.
+      # 8-K items are also recorded; item 2.01 (completed acquisition) sets
+      # `event_kind: m_and_a` on the signal.
+      deal_forms: "425,S-4,DEFM14A"
+      max_deal_hits_per_query: 8
       since_days: 180
       max_hits_per_query: 15
       geographies: [US]
@@ -1004,14 +1037,145 @@ sources:
       and the most quotable evidence a salesperson can take into a meeting
       (FR-18).
 
+  # ---------------- Market action: supply-side activity ----------------
+  # Added 2026-11-30 after Zane's review of market pull: the news feeds above
+  # measure how much a topic is TALKED about; these look for what the market is
+  # DOING about it — funding rounds, acquisitions, partnerships and pilots,
+  # product launches. Each query is tagged with the kind of action it searches
+  # for, and every item it returns carries that tag as `attributes.event_kind`
+  # (pipeline/query_grid.py, build_tagged_queries). The tag records why an item
+  # was collected; the signal type is still assigned by the classifier.
+  #
+  # `max_queries` caps taxonomy terms PER template, so 12 terms x 4 kinds = 48
+  # requests. Paced at 1 s because these share the news.google.com host with
+  # the nine editions above.
+
+  - id: google_news_actions
+    label: Google News RSS — market actions (English)
+    category: signals
+    connector: rss_search
+    enabled: true
+    default_tier: 2
+    terms_checked: pending
+    cadence_days: 1
+    rate_limit_seconds: 2.0
+    params:
+      endpoint: "https://news.google.com/rss/search"
+      hl: "en-GB"
+      gl: "GB"
+      ceid: "GB:en"
+      queries_from_taxonomy:
+        vocabularies: [technologies, use_cases]
+        max_queries: 8
+        templates:
+          funding: '"{term}" (raises OR "funding round" OR "series A" OR "series B" OR "seed round") when:30d'
+          m_and_a: '"{term}" (acquires OR acquisition OR merger OR "takes stake") when:30d'
+          partnership: '"{term}" (partnership OR "partners with" OR consortium OR pilot) when:30d'
+          launch: '"{term}" (launches OR unveils OR "now available") when:30d'
+    note: >-
+      Probed 2026-11-30: "post-quantum cryptography" returned 16 funding, 44
+      M&A, 56 partnership and 59 launch items in 30 days; "private 5G" 1, 21,
+      6 and 38. Left without a declared geography: the English edition is
+      global, and the query names no market.
+
+  - id: google_news_actions_fr
+    label: Google News RSS — market actions (French)
+    category: signals
+    connector: rss_search
+    enabled: true
+    default_tier: 2
+    terms_checked: pending
+    cadence_days: 1
+    rate_limit_seconds: 2.0
+    params:
+      endpoint: "https://news.google.com/rss/search"
+      hl: "fr-FR"
+      gl: "FR"
+      ceid: "FR:fr"
+      geographies: [FR]
+      queries_from_taxonomy:
+        vocabularies: [technologies, use_cases]
+        language: fr
+        max_queries: 6
+        templates:
+          funding: '"{term}" ("lève" OR "levée de fonds" OR "tour de table") when:30d'
+          m_and_a: '"{term}" (rachat OR acquisition OR "rachète" OR fusion) when:30d'
+          partnership: '"{term}" (partenariat OR "s''associe" OR consortium OR pilote) when:30d'
+          launch: '"{term}" (lance OR lancement OR "dévoile") when:30d'
+
+  - id: google_news_actions_de
+    label: Google News RSS — market actions (German)
+    category: signals
+    connector: rss_search
+    enabled: true
+    default_tier: 2
+    terms_checked: pending
+    cadence_days: 1
+    rate_limit_seconds: 2.0
+    params:
+      endpoint: "https://news.google.com/rss/search"
+      hl: "de-DE"
+      gl: "DE"
+      ceid: "DE:de"
+      geographies: [DE]
+      queries_from_taxonomy:
+        vocabularies: [technologies, use_cases]
+        language: de
+        max_queries: 4
+        templates:
+          funding: '"{term}" (Finanzierungsrunde OR "sammelt" OR Investment) when:30d'
+          m_and_a: '"{term}" ("Übernahme" OR "übernimmt" OR Fusion) when:30d'
+          partnership: '"{term}" (Partnerschaft OR Kooperation OR Pilotprojekt) when:30d'
+          launch: '"{term}" (startet OR "stellt vor" OR "Markteinführung") when:30d'
+
+  - id: pr_newswire
+    label: PR Newswire industry feeds
+    category: signals
+    connector: rss_feed
+    enabled: true
+    # §4.3.7 tier 4: a company announcing its own launch, deal or funding round
+    # is an interested party. Tier 4 can steer a space but never justify one on
+    # its own (the cap in source_tiers.yaml holds), which is exactly right for
+    # press releases. The value is earliness and coverage of start-ups that
+    # trade press does not pick up.
+    default_tier: 4
+    terms_checked: >-
+      pending — public RSS feeds listed at prnewswire.com/rss for readers and
+      widgets; robots.txt does not disallow /rss/. Only title, link, date and
+      the feed's own summary are stored (DR-08). No explicit RSS licence found
+      on 2026-11-30; confirm before production use.
+    cadence_days: 1
+    params:
+      # The published feed list (prnewswire.com/rss, 2026-11-30). Category
+      # slugs outside this list silently return the all-news feed, so only
+      # listed ones are used. Each feed holds the latest 20 releases, so a
+      # daily cadence is the minimum that does not leave gaps.
+      feeds:
+        - "https://www.prnewswire.com/rss/business-technology-latest-news/business-technology-latest-news-list.rss"
+        - "https://www.prnewswire.com/rss/telecommunications-latest-news/telecommunications-latest-news-list.rss"
+        - "https://www.prnewswire.com/rss/heavy-industry-manufacturing-latest-news/heavy-industry-manufacturing-latest-news-list.rss"
+        - "https://www.prnewswire.com/rss/energy-latest-news/energy-latest-news-list.rss"
+        - "https://www.prnewswire.com/rss/health-latest-news/health-latest-news-list.rss"
+        - "https://www.prnewswire.com/rss/financial-services-latest-news/financial-services-latest-news-list.rss"
+        - "https://www.prnewswire.com/rss/automotive-transportation-latest-news/automotive-transportation-latest-news-list.rss"
+    note: >-
+      GlobeNewswire answered HTTP 403 to automated clients and Business Wire's
+      feed endpoint returned an empty document (both probed 2026-11-30); per
+      this file's rule they are not worked around.
+
   - id: adzuna_jobs
     label: Adzuna job postings
     category: signals
     connector: adzuna_jobs
-    enabled: false
+    enabled: true
     default_tier: 3
-    terms_checked: "Adzuna API terms — free tier requires attribution; confirm in Sprint 0"
+    terms_checked: "Adzuna API terms — free tier requires attribution ('Jobs by Adzuna') where postings are shown; confirm in Sprint 0"
     cadence_days: 7
+    # Free-tier quota: 25 requests/minute, 250/day, 2,500/month. 14 queries x 5
+    # countries = 70 requests per refresh, paced under 25/min. `cadence_days` is
+    # not enforced by the refresh, so a daily refresh spends about 2,100 a month:
+    # inside the quota, but with little headroom for ad-hoc runs.
+    rate_limit_seconds: 2.6
     params:
       endpoint: "https://api.adzuna.com/v1/api/jobs"
       countries: [gb, fr, de, nl, es]
@@ -1019,7 +1183,7 @@ sources:
       queries_from_taxonomy:
         vocabularies: [technologies]
         template: '{term}'
-        max_queries: 12
+        max_queries: 10
       queries:
         - "OT security engineer"
         - "private 5G engineer"
@@ -1029,35 +1193,48 @@ sources:
       An enterprise hiring an OT security engineer or a private-5G RF planner
       has committed budget months before a tender exists. Postings are dated,
       employer-named and geo-tagged — everything the signal schema wants — and
-      almost nobody uses them for radar work. DISABLED pending ADZUNA_APP_ID and
-      ADZUNA_APP_KEY: the connector is implemented and will run the moment the
-      credentials exist. Tier 3 on purpose — a posting is recruiter copy, prone
-      to the same buzzword inflation that puts Hacker News at tier 3 (Table 17).
+      almost nobody uses them for radar work. Enabled 2026-11-30 with
+      credentials in .env (ADZUNA_APP_ID, ADZUNA_APP_KEY). Typed market_move with
+      `event_kind: hiring`, not buying_signal: a posting is not a tender, and a
+      buying signal would make the space "Now" on its own. Tier 3 on purpose — a
+      posting is recruiter copy, prone to the same buzzword inflation that puts
+      Hacker News at tier 3 (Table 17).
 
   - id: github_repos
     label: GitHub repository activity
     category: technology
     connector: github_repos
-    enabled: false
+    enabled: true
     default_tier: 3
     terms_checked: "GitHub REST API terms of service"
     cadence_days: 14
+    # Authenticated search allows 30 requests/minute; 2.2 s keeps under it.
+    rate_limit_seconds: 2.2
     params:
       endpoint: "https://api.github.com/search/repositories"
       per_page: 20
       min_stars: 10
       since_days: 180
+      sort: stars
+      # Every technology label, then synonyms. Labels alone matched nothing for
+      # 21 of 38 technologies (2026-11-30): "Private 5G / LTE" as a phrase is
+      # not how a repository describes itself, "private LTE" is. Labels come
+      # first in the ordering, so the cap only trims synonyms. 80 requests at
+      # 2.2 s is about 3 minutes.
       queries_from_taxonomy:
         vocabularies: [technologies]
         template: '{term}'
-        max_queries: 12
+        include_synonyms: true
+        max_queries: 80
     note: >-
       arXiv and OpenAlex measure what is being RESEARCHED; repository activity
       measures what is being BUILT, which is a later point on the same maturity
-      curve. DISABLED pending GITHUB_TOKEN: unauthenticated search returned HTTP
-      403 on the first request from a clean IP (probed 2026-08-20), so enabling
-      it without a token would add a source that silently contributes nothing —
-      precisely the failure `ncsc_uk` demonstrated.
+      curve. Enabled 2026-11-30 with GITHUB_TOKEN in .env. Without a token,
+      unauthenticated search returned HTTP 403 on the first request from a
+      clean IP (probed 2026-08-20), and the connector skips itself with a
+      warning rather than contribute nothing silently. Results are dated by
+      last push, so a repository is evidence of current work; URL dedup means
+      each repository enters the corpus once.
 
   # ---------------- Market size and adoption (§4.3.4) ----------------
   - id: eurostat_ict

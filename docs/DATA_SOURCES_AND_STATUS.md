@@ -73,9 +73,23 @@ sector ran away with the topic count.
 | Internal signals                   | Internal    | 10         | Moderated conversations and RFP themes, tier 3 (§2.5)                                     |
 | **Total**                          |             | **11,498** | 7,341 tier-1 · 1,054 French-language                                                      |
 
+**Added 2026-11-30, not yet in the counts above: market-action sources.**
+`google_news_actions` (EN, FR, DE) searches each taxonomy term for funding
+rounds, M&A, partnerships and pilots, and launches, and tags every item with
+`attributes.event_kind`. SEC EDGAR gained a merger pass (forms 425, S-4,
+DEFM14A) and records 8-K item numbers. `pr_newswire` adds seven industry
+press-release feeds at tier 4. The live-test figures are in the
+[changelog](CHANGELOG.md).
+
+**Also added 2026-11-30: patents (EPO OPS).** Orange's own filings per
+technology, joined through the taxonomy's CPC subsets and tagged
+`orange_applicant`, plus a market pass over technology terms. Adzuna and GitHub
+went live the same day once credentials were added. See the
+[changelog](CHANGELOG.md).
+
 Not wired, with the reason: Ofcom (403 to automated clients), BNetzA and BIPT
 (documented feed paths 404), ENISA (retired its RSS endpoints), 3GPP and ETSI
-(publish HTML, not feeds), EPO OPS (needs registration), PatentsView and ACLED
+(publish HTML, not feeds), PatentsView and ACLED
 (DNS failures), Eurostat and World Bank (reachable, but they are _reference_
 data for bottom-up sizing rather than dated signals — see below).
 

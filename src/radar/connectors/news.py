@@ -148,7 +148,12 @@ class RssSearchConnector(Connector):
             resp = self.get(endpoint, params=params)
             if resp is None:
                 continue
-            yield from self._parse_rss(resp.content, reference_date, since_days, {"query": query})
+            extra_attrs: dict[str, Any] = {"query": query}
+            # Market-action feeds tag each query with the kind of action it
+            # searches for (query_grid.build_tagged_queries).
+            if event_kind := (self.params.get("query_tags") or {}).get(query):
+                extra_attrs["event_kind"] = event_kind
+            yield from self._parse_rss(resp.content, reference_date, since_days, extra_attrs)
 
     def _parse_rss(self, content: bytes, reference_date: dt.date, since_days: int,
                    extra: dict[str, Any]) -> Iterator[CollectedItem]:
