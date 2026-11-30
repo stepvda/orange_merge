@@ -194,9 +194,9 @@ function RadarApp({ user, minPasswordLength, onSignedOut, onUserChanged }: Radar
       if (from.tab && ADMIN_TABS.has(from.tab)) from.tab = null
       from.generate = false
       from.planner = false
-      // Persona and competition filters are admin-only, so a link carrying
-      // them must not filter invisibly.
-      from.filters = { ...from.filters, persona: [], competition: [] }
+      // The competition filter is admin-only, so a link carrying it must not
+      // filter invisibly.
+      from.filters = { ...from.filters, competition: [] }
       // Score-based orders are admin-only; fall back to the default order.
       if (ADMIN_SORTS.has(from.sort)) from.sort = 'attractiveness'
       // The score explanation is admin-only too.

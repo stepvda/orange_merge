@@ -95,8 +95,8 @@ function dedupeClaims(claims: { claim: string; signals: string[] }[]) {
 }
 
 /** Sections shown only to admins: the scores, the market figures, and the
- *  internal working (buyers, assets, next action, workflow). */
-const ADMIN_SECTIONS = new Set(['market', 'competition', 'score', 'value', 'assets', 'action', 'workflow'])
+ *  internal working (assets, next action, workflow). Buyers is for everyone. */
+const ADMIN_SECTIONS = new Set(['market', 'competition', 'score', 'assets', 'action', 'workflow'])
 
 const SECTIONS: { id: string; label: string }[] = [
   { id: 'why-hot', label: 'Why now' },
@@ -404,7 +404,7 @@ export default function TopicDetail({ topicId, meta, rank, workflowMeta, onChang
       </div>
 
       {/* --- where it delivers value and for whom --- */}
-      {isAdmin && <div className="detail-section" id="section-value">
+      <div className="detail-section" id="section-value">
         <h4><IconPeople />Where it delivers value, and for whom</h4>
         {/* Three different dimensions were rendered as one undifferentiated
             strip of pills: a reader could not tell a business domain from a
@@ -414,8 +414,7 @@ export default function TopicDetail({ topicId, meta, rank, workflowMeta, onChang
             ? [topic.svp_label + (topic.svp_value_proposition ? ` — ${topic.svp_value_proposition}` : '')]
             : []],
           ['Business domain', topic.domain_labels],
-          // Persona ("who signs") is admin-only.
-          ...(isAdmin ? [['Who signs', topic.persona_labels]] : []),
+          ['Who signs', topic.persona_labels],
           /* The cluster sits above the country codes because it is the unit the
              business plans in, and because it is derived from them: showing the
              reading before the raw codes lets a reader check one against the
@@ -434,7 +433,7 @@ export default function TopicDetail({ topicId, meta, rank, workflowMeta, onChang
             </span>
           </div>
         ))}
-      </div>}
+      </div>
 
       {/* --- can we play / can we win (FR-15, FR-29, LK-08) --- */}
       {isAdmin && <div className="detail-section" id="section-assets">

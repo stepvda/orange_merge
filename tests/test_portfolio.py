@@ -207,6 +207,12 @@ def test_language_versions_with_different_names_are_one_offer(tmp_path):
         # A "copie" name shared across languages is not a link either.
         rec("x-en", "Alpha", "en", ["Draft copie"]),
         rec("x-fr", "Beta", "fr", ["Draft copie"]),
+        # An offer split into variants: the old name is on several records of one
+        # language, so it links nothing (the variants stay separate offers).
+        rec("sd-en", "SD-WAN", "en"),
+        rec("sd-cisco-fr", "SD-WAN Cisco", "fr", ["SD-WAN"]),
+        rec("sd-forti-fr", "SD-WAN Fortinet", "fr", ["SD-WAN"]),
+        rec("sd-forti-en", "SD-WAN Fortinet", "en", ["SD-WAN"]),
         # Curated translation with nothing in common; the French name still matches.
         rec("ps-en", "Professional Services", "en"),
         rec("ps-fr", "Services Professionnels", "fr"),
@@ -218,7 +224,10 @@ def test_language_versions_with_different_names_are_one_offer(tmp_path):
     data = build(api, curated)
     by_name = {o["name"]: o for o in data["offers"].values()}
     assert sorted(by_name) == ["Alpha", "Beta", "LS. Audit", "LS. Formation",
-                               "Professional Services", "Satellite (end of sales)"]
+                               "Professional Services", "SD-WAN", "SD-WAN Cisco", "SD-WAN Fortinet",
+                               "Satellite (end of sales)"]
+    assert by_name["SD-WAN"]["languages"] == ["en"]
+    assert by_name["SD-WAN Fortinet"]["languages"] == ["en", "fr"]
     assert by_name["Satellite (end of sales)"]["languages"] == ["en", "fr"]
     vp = next(v for v in data["value_propositions"] if v["id"] == "DI-VP1")
     assert vp["offers"] == ["ps-en"]

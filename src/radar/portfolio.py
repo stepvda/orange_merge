@@ -146,9 +146,10 @@ def _language_groups(records: list[dict[str, Any]], translations: list[list[str]
     * they are in different languages and share a current or past name
       (``nameHistory``), e.g. "Business VPN/Internet Satellite (end of sales ...)"
       and "Business VPN/Internet Satellite Pack (En fin de vente ...)" were both
-      once "Business VPN/Internet Satellite". Names of template copies ("... copie")
+      once "Business VPN/Internet Satellite". The link must be unambiguous: one
+      record per language carries the name. Names of template copies ("... copie")
       are ignored, and so is history shared within one language (copies of a
-      template, not translations);
+      template, or variants an offer was split into, not translations);
     * their names are listed together in ``offer_translations`` (config/portfolio.yaml),
       for translations with nothing in common.
     """
@@ -175,10 +176,16 @@ def _language_groups(records: list[dict[str, Any]], translations: list[list[str]
         for r in rs[1:]:
             union(r["_id"], rs[0]["_id"])
     for rs in history.values():
-        for a in rs:
-            for b in rs:
-                if a.get("lang") != b.get("lang"):
-                    union(a["_id"], b["_id"])
+        # Only an unambiguous link: one record per language carries the name. An
+        # offer split into variants ("Flexible SD-WAN" -> "... Cisco", "... Fortinet")
+        # leaves the old name on several records of one language; those stay apart.
+        by_lang: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in rs:
+            by_lang[r.get("lang") or "?"].append(r)
+        if len(by_lang) > 1 and all(len(v) == 1 for v in by_lang.values()):
+            first = rs[0]["_id"]
+            for r in rs[1:]:
+                union(r["_id"], first)
     for names in translations:
         ids = [r["_id"] for n in names for r in current.get(norm(n), [])]
         for i in ids[1:]:

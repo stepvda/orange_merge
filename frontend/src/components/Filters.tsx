@@ -166,7 +166,7 @@ export default function Filters({ meta, filters, onChange, geographies, marketCl
         onToggle={toggle('horizon')}
         counts={facets.horizon}
       />
-      {/* Competition and Persona are admin-only filters. */}
+      {/* Competition is an admin-only filter. */}
       {isAdmin && <MultiSelect
         title="Competition"
         icon={IconVenn}
@@ -204,14 +204,14 @@ export default function Filters({ meta, filters, onChange, geographies, marketCl
         onToggle={toggle('svp')}
         counts={facets.svp}
       />
-      {isAdmin && <MultiSelect
+      <MultiSelect
         title="Persona"
         icon={IconPerson}
         items={meta.personas}
         selected={filters.persona}
         onToggle={toggle('persona')}
         counts={facets.persona}
-      />}
+      />
       {marketClusters.length > 0 && (
         <MultiSelect
           title="Market cluster"
