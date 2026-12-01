@@ -149,7 +149,8 @@ export default function PortfolioBrowser() {
 
         <MindMap root={tree} onPick={choose} onMore={more} />
 
-        <Details svp={svp} vp={vp} offer={offer} reference={ref} offersById={data.offers} />
+        <Details svp={svp} vp={vp} offer={offer} reference={ref} offersById={data.offers}
+                 capabilities={data.capabilities} />
         <p className="pf-note">
           Value propositions are curated in config/portfolio.yaml; Expresso does not link offers to them.
           Offers, their SVP tags and the references that used them come from the Expresso crawl.
@@ -489,9 +490,51 @@ function CrmAccount({ crm }: { crm: PortfolioCrmAccount }) {
   )
 }
 
-function Details({ svp, vp, offer, reference, offersById }: {
+/** The capabilities an offer relies on, core first: what Orange has to be able
+ *  to do to deliver it. The same vocabulary tags every opportunity space, so a
+ *  capability here is one a space can be "adjacent" through. */
+function OfferCapabilities({ offer, catalogue }: {
+  offer: PortfolioOffer; catalogue?: Portfolio['capabilities']
+}) {
+  const byId = new Map((catalogue?.items ?? []).map((c) => [c.id, c]))
+  const caps = offer.capabilities
+  return (
+    <div className="pf-caps">
+      <h4>Capabilities required</h4>
+      {!caps ? (
+        <p className="pf-muted">
+          {catalogue && catalogue.mapped_offers > 0
+            ? 'This offer has not been mapped yet.'
+            : 'Offers have not been mapped to capabilities yet.'}
+          {' '}Run <span className="pf-mono">radar capabilities map-offers</span>.
+        </p>
+      ) : caps.length === 0 ? (
+        <p className="pf-muted">No capability could be identified from the offer description.</p>
+      ) : (
+        <ul className="pf-cap-list">
+          {caps.map((c) => {
+            const def = byId.get(c.id)
+            return (
+              <li key={c.id} className="pf-cap" title={def?.definition}>
+                <span className={`pf-cap-role is-${c.role}`}>{c.role}</span>
+                <span className="pf-cap-body">
+                  <span className="pf-cap-name">{def?.label ?? c.id}</span>
+                  {def && <span className="pf-cap-group">{def.group_label}</span>}
+                  {c.why && <span className="pf-cap-why">{c.why}</span>}
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function Details({ svp, vp, offer, reference, offersById, capabilities }: {
   svp?: PortfolioSvp; vp?: PortfolioValueProposition
   offer?: PortfolioOffer; reference?: PortfolioReference; offersById: Record<string, PortfolioOffer>
+  capabilities?: Portfolio['capabilities']
 }) {
   if (!svp) return null
   const crmPlaced = vp?.crm_offers?.length ?? 0
@@ -533,6 +576,7 @@ function Details({ svp, vp, offer, reference, offersById }: {
             </p>
           )}
           <a href={offer.url} target="_blank" rel="noreferrer">Open in Expresso</a>
+          <OfferCapabilities offer={offer} catalogue={capabilities} />
         </section>
       )}
       {reference && (

@@ -165,7 +165,7 @@ class TopicContext:
 
         for name, title in (("summary", "Summary"),
                             ("what_is_changing", "What is changing"),
-                            ("who_buys_and_why", "Who buys and why"),
+                            ("who_buys_and_why", "Example customer story (fictional, not a real account)"),
                             ("what_orange_would_deliver", "What Orange would deliver"),
                             ("why_orange_can_win", "Why Orange can win"),
                             ("competitive_landscape", "Competitive landscape"),

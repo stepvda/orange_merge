@@ -1,0 +1,315 @@
+# Capability vocabulary — what a provider must be able to DO to deliver an offer
+# or an opportunity space.
+#
+# A technology (technologies.yaml) is what gets deployed; a capability is what
+# the provider has to hold to deploy and run it: design and build skills, an
+# operated platform, a 24/7 operations centre, a certification, a footprint.
+# The same vocabulary is applied to both sides so they can be joined:
+#
+#   offers  -> the capabilities each Orange Business offer relies on
+#              (data/offer_capabilities.json, written by
+#              `radar capabilities map-offers`)
+#   spaces  -> the capabilities each opportunity space requires
+#              (table topic_capabilities, written by the `capabilities`
+#              pipeline stage)
+#
+# A capability that a space requires and some offer already relies on is "in the
+# portfolio"; one that no offer relies on is a gap. Capability-seeded generation
+# (`radar capabilities generate`, Generate screen > From capabilities) starts
+# from a capability the portfolio holds and looks for needs it serves that no
+# current offer addresses.
+#
+# `generic: true` marks delivery capabilities nearly every offer and every space
+# needs (integration, consulting, managed operation, field work, compliance).
+# They are shown like any other, but they do not make a space "adjacent" to the
+# portfolio: sharing consulting with an offer says nothing about being near it.
+#
+# `technologies` link each capability to the technology vocabulary; they are
+# used to steer evidence search (patent CPC groups, GitHub and job queries).
+# Closed vocabulary: the model must pick ids from this file, never invent one.
+version: "2026-11-a"  # bump when ids or definitions change: offers and spaces are remapped
+owner: "taxonomy-curator"
+
+groups:
+  - id: connectivity
+    label: Connectivity
+    domain: connectivity_solutions
+  - id: cloud_infrastructure
+    label: Cloud and infrastructure
+    domain: cloud
+  - id: cybersecurity
+    label: Cybersecurity
+    domain: cybersecurity
+  - id: data_ai
+    label: Data and AI
+    domain: cloud
+  - id: iot_industry
+    label: IoT and smart industries
+    domain: ox_smart_industries
+  - id: communications_cx
+    label: Communications and customer experience
+    domain: cx_customer_experience
+  - id: services_delivery
+    label: Services and delivery
+    domain: null
+
+items:
+  # ---------------------------------------------------------------- connectivity
+  - id: wan_networking
+    label: Enterprise WAN and SD-WAN
+    group: connectivity
+    definition: Design, deliver and operate multi-site wide-area networks (IP VPN, MPLS, SD-WAN) with service levels.
+    technologies: [sd_wan]
+  - id: internet_access
+    label: Business internet and access
+    group: connectivity
+    definition: Provide fixed, fibre and wireless internet access to business sites in many countries.
+    technologies: []
+  - id: mobile_iot_connectivity
+    label: Mobile and IoT connectivity
+    group: connectivity
+    definition: Supply and manage mobile, M2M and IoT connectivity (SIM, eSIM, LPWAN) at scale across operators.
+    technologies: [lpwan, 5g_ran_oran]
+  - id: private_cellular
+    label: Private cellular networks
+    group: connectivity
+    definition: Design, deploy and run dedicated 4G/5G networks and network slices for one organisation or site.
+    technologies: [private_5g, network_slicing]
+  - id: lan_wifi
+    label: LAN and Wi-Fi
+    group: connectivity
+    definition: Design and operate campus LAN and Wi-Fi, including indoor coverage and location services.
+    technologies: [wifi6e_7, indoor_positioning_uwb]
+  - id: satellite_connectivity
+    label: Satellite and remote-site connectivity
+    group: connectivity
+    definition: Connect remote, maritime or mobile sites over satellite and non-terrestrial networks, combined with terrestrial links.
+    technologies: [satellite_ntn]
+  - id: network_operations
+    label: Network operations centre
+    group: connectivity
+    definition: Monitor and operate networks 24/7 with incident, change and performance management under contractual SLAs.
+    technologies: [observability_aiops]
+  - id: critical_communications
+    label: Mission-critical communications
+    group: connectivity
+    definition: Provide resilient voice and data for safety and field teams (push-to-talk, broadband PMR, priority access).
+    technologies: [push_to_talk]
+  - id: international_footprint
+    label: International network footprint and local delivery
+    group: connectivity
+    definition: Serve multinational customers in many countries with in-country presence, carrier relationships and local regulatory handling.
+    technologies: []
+
+  # -------------------------------------------------------- cloud & infrastructure
+  - id: sovereign_hosting
+    label: Sovereign and trusted cloud hosting
+    group: cloud_infrastructure
+    definition: Host workloads and data in certified trusted-cloud environments under European jurisdiction (e.g. SecNumCloud, HDS).
+    technologies: [sovereign_cloud, confidential_computing]
+  - id: public_cloud_services
+    label: Public and multi-cloud services
+    group: cloud_infrastructure
+    definition: Migrate, integrate and manage workloads on hyperscaler clouds, with FinOps and governance across providers.
+    technologies: [containers_kubernetes]
+  - id: private_cloud_datacentre
+    label: Private cloud and data-centre services
+    group: cloud_infrastructure
+    definition: Build and operate dedicated or hosted private cloud and data-centre infrastructure.
+    technologies: [containers_kubernetes]
+  - id: edge_infrastructure
+    label: Edge computing infrastructure
+    group: cloud_infrastructure
+    definition: Deploy and operate compute close to where data is produced (on site, in the network) with central management.
+    technologies: [edge_computing]
+  - id: application_modernisation
+    label: Application development and modernisation
+    group: cloud_infrastructure
+    definition: Build and modernise business applications using cloud-native, DevOps and low-code practices.
+    technologies: [containers_kubernetes, api_integration_platform]
+  - id: systems_integration
+    label: Systems integration and APIs
+    group: cloud_infrastructure
+    definition: Integrate heterogeneous IT and OT systems through APIs, middleware and workflow automation.
+    technologies: [api_integration_platform, process_mining]
+    generic: true
+  - id: it_operations
+    label: IT operations and observability
+    group: cloud_infrastructure
+    definition: Run IT estates with monitoring, observability, AIOps and automated remediation.
+    technologies: [observability_aiops]
+
+  # ----------------------------------------------------------------- cybersecurity
+  - id: managed_detection_response
+    label: Managed detection and response (SOC)
+    group: cybersecurity
+    definition: Detect, investigate and respond to threats 24/7 from a security operations centre with SIEM/SOAR tooling.
+    technologies: [siem_soar]
+  - id: network_cloud_security
+    label: Network and cloud security
+    group: cybersecurity
+    definition: Protect networks, internet access and cloud use with firewalls, secure access service edge and zero-trust controls.
+    technologies: [sase, zero_trust_architecture]
+  - id: identity_access
+    label: Identity and access management
+    group: cybersecurity
+    definition: Manage identities, authentication and privileged access for employees, partners, customers and devices.
+    technologies: [zero_trust_architecture]
+  - id: ot_iot_security
+    label: OT and IoT security
+    group: cybersecurity
+    definition: Secure industrial control systems and connected devices (asset discovery, segmentation, OT monitoring).
+    technologies: [siem_soar, zero_trust_architecture]
+  - id: security_consulting
+    label: Security consulting, audit and incident response
+    group: cybersecurity
+    definition: Assess risk, audit and test defences, guide compliance and handle incidents (CERT, forensics).
+    technologies: []
+  - id: cryptography_key_management
+    label: Encryption, key management and post-quantum readiness
+    group: cybersecurity
+    definition: Protect data with encryption and key management, and migrate systems to quantum-safe cryptography.
+    technologies: [post_quantum_cryptography, quantum_key_distribution, confidential_computing]
+  - id: ddos_threat_intelligence
+    label: DDoS protection and threat intelligence
+    group: cybersecurity
+    definition: Mitigate network attacks at carrier scale and supply threat intelligence from operator-level visibility.
+    technologies: []
+  - id: endpoint_security
+    label: Endpoint and device security
+    group: cybersecurity
+    definition: Protect and manage laptops, mobiles and other endpoints with EDR and unified endpoint management.
+    technologies: [endpoint_management]
+
+  # --------------------------------------------------------------------- data & ai
+  - id: data_platforms
+    label: Data engineering and platforms
+    group: data_ai
+    definition: Collect, govern and serve enterprise data on cloud data platforms, including semantic and knowledge models.
+    technologies: [cloud_data_platform, knowledge_graph]
+  - id: machine_learning_analytics
+    label: Machine learning and advanced analytics
+    group: data_ai
+    definition: Build, deploy and operate predictive models and analytics with MLOps.
+    technologies: [machine_learning, mlops_platform]
+  - id: generative_agentic_ai
+    label: Generative and agentic AI
+    group: data_ai
+    definition: Design and run solutions built on large language models, retrieval-augmented generation and AI agents.
+    technologies: [generative_ai, agentic_ai, rag_vector_search, nlp_speech]
+  - id: video_analytics
+    label: Video analytics and computer vision
+    group: data_ai
+    definition: Analyse images and video streams for detection, inspection and safety, in the cloud or on devices.
+    technologies: [computer_vision, tinyml_embedded_ai]
+  - id: trusted_ai
+    label: Trusted AI and AI governance
+    group: data_ai
+    definition: Govern AI use (risk classification, transparency, evaluation, sovereign hosting of models) to meet regulation.
+    technologies: [mlops_platform]
+  - id: digital_twins
+    label: Digital twins and simulation
+    group: data_ai
+    definition: Model physical assets, sites or networks as live digital twins for monitoring and scenario simulation.
+    technologies: [digital_twin]
+
+  # --------------------------------------------------------------- iot & industry
+  - id: iot_platform_operations
+    label: IoT platform and device management
+    group: iot_industry
+    definition: Run the platform that onboards, manages and updates connected devices and routes their data.
+    technologies: [iot_platform, lpwan]
+  - id: sensor_device_integration
+    label: Sensor and device integration
+    group: iot_industry
+    definition: Select, certify, install and maintain sensors, wearables and field devices.
+    technologies: [low_power_sensors, wearables]
+  - id: asset_tracking_location
+    label: Asset tracking and location services
+    group: iot_industry
+    definition: Track goods, vehicles, equipment and people indoors and outdoors.
+    technologies: [indoor_positioning_uwb, iot_platform]
+  - id: industrial_automation
+    label: Industrial automation and robotics integration
+    group: iot_industry
+    definition: Connect and orchestrate robots, AGVs and production equipment on the shop floor.
+    technologies: [robotics_agv, edge_computing]
+  - id: drone_airspace
+    label: Drone operations and airspace security
+    group: iot_industry
+    definition: Operate drones for inspection and detect or counter unauthorised drones.
+    technologies: [drones_uav]
+  - id: immersive_xr
+    label: Immersive and XR solutions
+    group: iot_industry
+    definition: Deliver augmented and virtual reality for training, remote assistance and visualisation.
+    technologies: [ar_vr_xr]
+  - id: connected_fleet
+    label: Connected fleet and mobility
+    group: iot_industry
+    definition: Connect and manage vehicle fleets and mobility services (telematics, routing, in-vehicle connectivity).
+    technologies: [iot_platform]
+
+  # ----------------------------------------------------- communications & cx/ex
+  - id: unified_communications_cap
+    label: Unified communications and collaboration
+    group: communications_cx
+    definition: Provide and manage enterprise voice, meetings and collaboration tools integrated with telephony.
+    technologies: [unified_communications]
+  - id: contact_centre
+    label: Contact centre and customer engagement
+    group: communications_cx
+    definition: Run omnichannel contact-centre platforms and the workflows behind customer interactions.
+    technologies: [contact_center_platform]
+  - id: business_messaging
+    label: Business messaging and CPaaS
+    group: communications_cx
+    definition: Send and receive customer messages at scale over SMS, RCS and messaging apps through APIs.
+    technologies: [cpaas_messaging]
+  - id: customer_data_analytics
+    label: Customer data and engagement analytics
+    group: communications_cx
+    definition: Unify customer data and analyse journeys to personalise engagement.
+    technologies: [customer_data_platform]
+  - id: digital_workplace
+    label: Digital workplace and end-user services
+    group: communications_cx
+    definition: Provide, support and manage employee devices, workplace tools and the service desk.
+    technologies: [endpoint_management]
+
+  # --------------------------------------------------------- services & delivery
+  - id: managed_services_operation
+    label: Managed service operation
+    group: services_delivery
+    definition: Take operational responsibility for a customer's solution end to end under contractual service levels.
+    technologies: []
+    generic: true
+  - id: consulting_solution_design
+    label: Consulting and solution design
+    group: services_delivery
+    definition: Frame business problems, design target architectures and build the business case with the customer.
+    technologies: []
+    generic: true
+  - id: large_project_delivery
+    label: Large-project delivery and multi-vendor integration
+    group: services_delivery
+    definition: Run complex, multi-site, multi-vendor programmes from build through transition to run.
+    technologies: []
+    generic: true
+  - id: field_engineering
+    label: Field engineering and on-site deployment
+    group: services_delivery
+    definition: Survey, install and maintain equipment on customer sites with technicians in many locations.
+    technologies: []
+    generic: true
+  - id: compliance_certification
+    label: Regulatory compliance and certification
+    group: services_delivery
+    definition: Hold and maintain certifications and evidence that let regulated customers buy (e.g. ISO 27001, HDS, NIS2, defence accreditations).
+    technologies: []
+    generic: true
+  - id: digital_trust_services
+    label: Digital trust and traceability services
+    group: services_delivery
+    definition: Provide electronic signature, timestamping, digital identity and tamper-evident traceability (including DLT).
+    technologies: [blockchain_dlt]

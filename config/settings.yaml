@@ -90,6 +90,51 @@ curation:
     max_filler_words: 1
     max_why_now_chars: 150
     max_who_signs_chars: 70
+    # Plain language (2026-12-01 review: titles were too hard to understand).
+    # A title may carry at most this many acronyms or product/protocol codes
+    # that are NOT in `plain_acronyms` (e.g. "ML-KEM", "MCPTT", "RWZIs").
+    max_jargon_terms: 0
+    plain_acronyms: [AI, EU, 5G, 4G, IoT, IT, OT, CO2, GDPR, NIS2, DORA, SD-WAN, LEO, VR, AR,
+                     CRM, ERP, SaaS, API, APIs, CEO, CFO, CIO, CISO, HR, ESG, UK, US, USA, ID]
+  # Who Orange Business sells to (2026-12-01 review). Orange Business does not
+  # sell to small, single-country or local-government organisations, so a
+  # space whose buyer is one of these is out of scope. `exclude` lists the
+  # categories that are dropped; remove one to let it back in. `patterns` are
+  # the deterministic catch (buyer and title, case-insensitive regex) applied
+  # to every new candidate; the critic and `radar scope review` judge the
+  # rest, including "single_country", which no word list can recognise.
+  customer_scope:
+    enabled: true
+    exclude: [local_government, healthcare_provider, small_business, single_country]
+    patterns:
+      local_government:
+        - "\\bmunicipal"
+        - "\\bmunicipalit"
+        - "\\bcity (hall|council|communications|authorit)"
+        - "\\b(local|regional|county|district|provincial) (authorit|government|council|administration|public)"
+        - "\\bcouncils?\\b"
+        - "\\bcollectivit"
+        - "\\bprovinc(e|ie)\\b"
+        - "\\bwater (authorit|board)"
+        - "\\bgemeente"
+        - "\\bcommunes?\\b"
+        - "\\bcity of\\b"
+        - "\\btown (hall|council)"
+      healthcare_provider:
+        - "\\bhospital"
+        - "\\bclinics?\\b"   # not "clinical": pharma clinical trials are in scope
+        - "\\btrusts? (hospital|owned)"
+        - "\\bnhs\\b"
+        - "\\b(ambulance|care) (trusts?|teams?|services?)"
+        - "\\bradiology"
+        - "\\bimaging departments?"
+        - "\\bgp practices?"
+        - "\\bnursing homes?"
+      small_business:
+        - "\\bsmes?\\b"
+        - "\\bsmall (and|&) (mid|medium)"
+        - "\\bsmall (businesses|firms|companies|manufacturers)"
+        - "\\bstart-?ups?\\b"
   # Reject candidates that restate an offer already in data/portfolio.json
   # (radar.portfolio_overlap): multilingual embedding similarity of the
   # statement to each offer's name + headline (offers are mostly French).
@@ -130,7 +175,15 @@ curation:
   min_candidates_per_pass: 1
   # Raised from 3 on 2026-11-25: the rubric defines 3 as "the statement is
   # vague", and 20 of the first 75 spaces were accepted at 3.
-  critic_min_score: 4   # of 5; a revised title is re-judged once, then dropped
+  # Lowered to 2 on 2026-12-01, for the critic on openai/gpt-5.4. The mark of 4
+  # was set when the critic ran on deepseek-chat. On gpt-5.4 it scored 17 of 20
+  # live spaces 2 (3 scored 1), all 6 deliberately generic controls 1, and 81 of
+  # 83 evidence-led candidates 2; it never once answered "revise". So 1 still
+  # rejects what is generic; 2 is this model's "real but not perfect". The
+  # deterministic defences are unchanged: evidence binding, entailment, the
+  # portfolio-overlap and adjacency checks, de-duplication against the radar.
+  # Restore 4 if the critic goes back to deepseek-chat.
+  critic_min_score: 2   # of 5; a revised title is re-judged once, then dropped
 
 # ---- Clustering (stage 4).
 clustering:
@@ -215,6 +268,86 @@ description:
   max_per_refresh: 500
   # Topics described concurrently. Each is one independent call.
   max_parallel: 4
+
+# ---- On-demand generation (radar.generation).
+generation:
+  # Briefs (written, or planned from capabilities) whose retrieval, generation,
+  # critic and entailment run concurrently. Their results are still written one
+  # at a time (the DR-03 identity rule is a read then a write). Each brief makes
+  # several strong-model calls, so this times ~5 is the burst on the endpoint;
+  # RADAR_LLM_MAX_RPM still caps the rate.
+  parallel_briefs: 4
+
+# ---- Capabilities (radar.capabilities, radar.capability_search).
+# Vocabulary in config/taxonomy/capabilities.yaml. Offers are mapped with
+# `radar capabilities map-offers`; spaces are tagged by the `capabilities`
+# refresh stage and by every generation run.
+capabilities:
+  # Spaces tagged per refresh (only those whose version moved). One cheap call each.
+  max_per_refresh: 500
+  max_parallel: 4
+  # Capability-seeded generation: a candidate less similar than this to its
+  # closest offer is rejected as unrelated to the portfolio. Calibrated on the
+  # 97 live spaces of 2026-11-30, whose closest-offer similarity ran 0.35-0.71
+  # (median 0.50, 10th percentile 0.42); 0.40 drops only the far tail. The
+  # upper bound is curation.portfolio_overlap.similarity_threshold (0.70).
+  adjacency_floor: 0.40
+  # Capability runs are evidence-first: each round searches the next selected
+  # capabilities in rotation (at least `search_per_round`, or twice the spaces
+  # still missing), groups all capability evidence collected so far, and
+  # generates from ~1.5x as many groups as spaces still missing. They go round
+  # again when curation leaves them short, at most `max_rounds` times.
+  max_rounds: 3
+  search_per_round: 8
+  # Evidence groups that already look like an offer or a live space are not
+  # generated from. Measured on a group's keyphrases and lead titles, which
+  # score lower against an offer than a candidate statement does: on 209
+  # groups (2026-12-01) the median was 0.46 and the 95th percentile 0.62; the
+  # drone-detection group that kept yielding Orange Drone 360 scored 0.65.
+  group_offer_threshold: 0.65
+  group_space_threshold: 0.70
+  scout:
+    # Sources searched with the model's terms. Each term is rendered through
+    # the source's own query template; TED is searched by the need's use-case
+    # CPV codes, EPO by text (Orange's own-filing pass is skipped).
+    # GDELT and Semantic Scholar were dropped on 2026-12-01: in an 8-need run
+    # GDELT answered 429 on every need and Semantic Scholar (no API key) was
+    # rate-limited until its breaker opened, ~4 of every 6 minutes per need
+    # spent waiting on retries for no items. Add them back with keys/quota.
+    # EPO patents dropped the same day: with searches concurrent it hit the
+    # 180 s deadline on half the needs and had yielded 1 item over all runs.
+    # Crossref dropped on 2026-12-01 and research cut to one term: capability
+    # evidence was 81% research (Crossref alone 2,393 items), so groups had no
+    # dated event to give the critic a why-now. Groups now also take the
+    # corpus's nearest events (capability_search.EVENT_SIGNALS).
+    sources: [google_news, bing_news, google_news_actions, openalex, arxiv,
+              ted, adzuna_jobs, github_repos]
+    # Search terms per source. Adzuna fans out per country. The market-action
+    # feed renders each term through four templates and shares news.google.com
+    # with google_news: at three terms the two tripped Google's rate limit and
+    # the circuit breaker closed Google News for the rest of the run.
+    max_terms_per_source: 3
+    max_terms_by_source: {gdelt: 2, adzuna_jobs: 2, google_news_actions: 1, openalex: 1, arxiv: 1}
+    since_days: 365
+    # TED is searched by a use case's CPV codes, which are broad: in the first
+    # pilot (2026-11-30) twelve monthly slices of 25 stored ~230 notices per need,
+    # 877 in all, against ~100 from every other source together. Three months
+    # at 10 a slice keeps it a buying signal, not the bulk of the evidence.
+    since_days_by_source: {ted: 90}
+    params_by_source:
+      ted: {limit_per_slice: 10}
+    # Wall-clock limit per source. The first pilot lost a night to EPO dropping
+    # connections while its retries backed off.
+    source_timeout_seconds: 180
+    # (need, source) searches run concurrently, as a refresh collects; writes
+    # stay serial. Per-host pacing in the shared HTTP session still applies.
+    max_parallel: 8
+  # Scouting during `radar refresh` (stage capability_scout, after collect):
+  # the least recently scouted capabilities held by at least one offer.
+  refresh_scout:
+    enabled: true
+    capabilities_per_run: 3
+    needs_per_capability: 2
 
 # ---- Serving (FR-21, AC-05, NFR-09).
 serving: {}   # role modes, the per-view cap and the exploration slot were removed on 2026-11-23

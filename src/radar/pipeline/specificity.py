@@ -120,8 +120,39 @@ def lint(statement: str, *, buyer: str = "", why_now: str = "", who_signs: str =
         out.issues.append("no 'who signs' (the role that owns the budget)")
     elif len(who_signs) > max_who:
         out.issues.append(f"'who signs' is {len(who_signs)} characters; keep it under {max_who}")
+    if s.get("max_jargon_terms") is not None:
+        jargon = jargon_terms(text, s.get("plain_acronyms") or ())
+        if len(jargon) > int(s["max_jargon_terms"]):
+            out.issues.append("specialist terms " + ", ".join(f"'{j}'" for j in jargon)
+                              + " — say it in plain words a non-specialist manager understands")
     if require_triple:
         _check_triple(out, low, use_case_phrase or "", technology_phrase or "", own_tech_phrases or [])
+    return out
+
+
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-/]*")
+
+
+def jargon_terms(text: str, plain: Any = ()) -> list[str]:
+    """Acronyms and product or protocol codes a non-specialist cannot read.
+
+    A token with two or more capital letters ("ML-KEM", "MCPTT", "RWZIs",
+    "IIoT") counts, unless it is one of the widely known `plain` acronyms
+    (settings: curation.specificity.plain_acronyms). Brand names with one
+    capital ("Siemens") do not count. Added 2026-12-01 after a content review
+    found titles too hard to understand.
+    """
+    allowed = {str(p).lower() for p in plain or ()}
+    out: list[str] = []
+    for token in _TOKEN.findall(text or ""):
+        word = token.strip("-/")
+        if sum(1 for ch in word if ch.isupper()) < 2:
+            continue
+        low = word.lower()
+        if low in allowed or (low.endswith("s") and low[:-1] in allowed):
+            continue
+        if word not in out:
+            out.append(word)
     return out
 
 

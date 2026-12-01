@@ -39,8 +39,8 @@ from .brief import BriefBuilder, brief_for_topic, brief_path
 from .competition import CompetitionAnalyser, LEVEL_MEANING, competition_for_topic
 from .config import get_config
 from .db import Database, js, unjs
-from .generation import (MAX_BRIEF_CHARS, MAX_BRIEFS_PER_RUN, MAX_PER_RUN, MIN_BRIEF_CHARS,
-                         GenerationService)
+from .generation import (CAPABILITY_OVERASK, MAX_BRIEF_CHARS, MAX_BRIEFS_PER_RUN,
+                         MAX_NEEDS_PER_ROUND, MAX_PER_RUN, MIN_BRIEF_CHARS, GenerationService)
 from .graph import LINK_MEANING, Linker
 from .pipeline.synthesis import GenerationConstraints
 from .llm import LLMClient
@@ -1294,6 +1294,70 @@ def generate_description(topic_id: str, force: bool = Query(False)) -> dict[str,
     return description_for_topic(_db, topic_id) or {}
 
 
+@app.get("/api/topics/{topic_id}/capabilities")
+def topic_capabilities(topic_id: str) -> dict[str, Any]:
+    """The capabilities a space requires, joined to the offers that rely on each."""
+    from .capabilities import capabilities_for_topic
+    row = _db.query_one("SELECT version FROM opportunity_spaces WHERE id = ?", (topic_id,))
+    if row is None:
+        raise HTTPException(404, f"No such topic: {topic_id}")
+    stored = capabilities_for_topic(_db, topic_id, row["version"])
+    if stored is None:
+        raise HTTPException(404, f"No capabilities mapped for {topic_id} yet")
+    return stored
+
+
+@app.post("/api/topics/{topic_id}/capabilities")
+def tag_topic_capabilities(topic_id: str, force: bool = Query(False)) -> dict[str, Any]:
+    """Map (or remap) one space's capabilities. One model call, synchronous."""
+    from .capabilities import SpaceCapabilityTagger, capabilities_for_topic
+    row = _db.query_one("SELECT * FROM opportunity_spaces WHERE id = ?", (topic_id,))
+    if row is None:
+        raise HTTPException(404, f"No such topic: {topic_id}")
+    existing = capabilities_for_topic(_db, topic_id, row["version"])
+    if existing and not force and not existing["stale"]:
+        return existing
+    try:
+        SpaceCapabilityTagger(_cfg, _db, _llm()).tag(dict(row))
+    except Exception as exc:  # noqa: BLE001 — surfaced to the user, not swallowed
+        raise HTTPException(502, f"Capability mapping failed: {exc}") from exc
+    return capabilities_for_topic(_db, topic_id, row["version"]) or {}
+
+
+@app.get("/api/capabilities")
+def capability_catalogue() -> dict[str, Any]:
+    """The capability vocabulary with, per capability, the offers that rely on it,
+    the live spaces that require it, and when it was last scouted."""
+    from .capabilities import load_catalogue, load_offer_map, offers_by_capability
+    _db.init_schema()
+    catalogue = load_catalogue()
+    holders = offers_by_capability()
+    required: dict[str, int] = {}
+    for r in _db.query(
+            "SELECT t.capabilities FROM topic_capabilities t JOIN opportunity_spaces o "
+            "ON o.id = t.opportunity_id WHERE o.merged_into IS NULL "
+            "AND o.state IN ('active','watchlist','fading','candidate')"):
+        for entry in unjs(r["capabilities"], []) or []:
+            required[entry.get("id")] = required.get(entry.get("id"), 0) + 1
+    scouted = {r["capability_id"]: {"last": r["last"], "needs": r["n"]} for r in _db.query(
+        "SELECT capability_id, MAX(run_at) AS last, COUNT(*) AS n FROM capability_scouts "
+        "GROUP BY capability_id")}
+    items = []
+    for cap in catalogue.as_dicts():
+        held = holders.get(cap["id"], [])
+        items.append(cap | {
+            "offers": len(held), "core_offers": sum(1 for h in held if h["role"] == "core"),
+            "offer_names": [h["name"] for h in held[:6]],
+            "spaces": required.get(cap["id"], 0),
+            "last_scouted": (scouted.get(cap["id"]) or {}).get("last"),
+            "needs_scouted": (scouted.get(cap["id"]) or {}).get("needs", 0),
+        })
+    return {"version": catalogue.version, "items": items,
+            "offers_mapped": len(load_offer_map().get("offers") or {}),
+            "max_per_run": MAX_PER_RUN,
+            "adjacency_floor": (_cfg.settings.get("capabilities") or {}).get("adjacency_floor")}
+
+
 @app.get("/api/topics/{topic_id}/brief")
 def brief_meta(topic_id: str) -> dict[str, Any]:
     """Whether a brief exists, when it was made and whether it has gone stale."""
@@ -1816,6 +1880,80 @@ def start_generation_from_briefs(payload: GenerateFromBriefsIn) -> dict[str, Any
     return _job_payload(job)
 
 
+class GenerateFromCapabilitiesIn(BaseModel):
+    """Spaces adjacent to the portfolio, drawing on the selected capabilities."""
+
+    #: Empty means every capability in the vocabulary.
+    capabilities: list[str] = Field(default_factory=list)
+    count: int = Field(5, ge=1, le=MAX_PER_RUN)
+    research: bool = True
+    run_critic: bool = True
+    run_entailment: bool = True
+
+
+class CapabilityPromptIn(BaseModel):
+    capabilities: list[str] = Field(default_factory=list)
+    count: int = Field(5, ge=1, le=MAX_PER_RUN)
+
+
+@app.post("/api/generate/capabilities/prompt")
+def capability_generation_prompt(payload: CapabilityPromptIn) -> dict[str, Any]:
+    """What the first round of a capability run sends: the search-terms call
+    for the capabilities it searches first, then the synthesis system prompt
+    each evidence group is answered with. Nothing is sent to the model."""
+    from . import capability_search
+    from .capabilities import load_catalogue
+    from .llm import NO_NUMBERS_RULE
+    from .pipeline import prompts
+
+    catalogue = load_catalogue()
+    ids = list(dict.fromkeys(payload.capabilities)) or [c.id for c in catalogue.items]
+    unknown = [c for c in ids if c not in catalogue]
+    if unknown:
+        raise HTTPException(400, f"Unknown capability id(s): {unknown}")
+    if not any(not catalogue.by_id[c].generic for c in ids):
+        raise HTTPException(400, "Select at least one capability that is not generic.")
+    caps_cfg = _cfg.settings.get("capabilities") or {}
+    groups = min(MAX_NEEDS_PER_ROUND, int(-(-CAPABILITY_OVERASK * payload.count // 1)) + 1)
+    batch = capability_search.search_rotation(_db, ids, len(ids), catalogue)[
+        :max(int(caps_cfg.get("search_per_round", 8)), payload.count * 2)]
+    calls = []
+    if batch:
+        system, user = capability_search.terms_prompt(batch, catalogue)
+        # The client appends the no-numbers rule to every system prompt by default.
+        calls.append({"capabilities": len(batch), "labels": [catalogue.label(c) for c in batch],
+                      "system": system + NO_NUMBERS_RULE, "user": user})
+    return {
+        "model": os.getenv("RADAR_LLM_MODEL_STRONG", ""),
+        "terms_temperature": capability_search.TERMS_TEMPERATURE,
+        "count": payload.count,
+        "groups": groups,
+        "max_rounds": int(caps_cfg.get("max_rounds", 3)),
+        "calls": calls,
+        "synthesis_system": prompts.synthesis_system_prompt(_cfg) + NO_NUMBERS_RULE,
+        "synthesis_temperature": float(_cfg.settings["llm"]["temperature_synthesis"]),
+        "passes_per_need": max(1, int(_cfg.settings["curation"].get("candidates_per_cluster", 1))),
+        "parallel_briefs": int((_cfg.settings.get("generation") or {}).get("parallel_briefs", 4)),
+        "adjacency_floor": caps_cfg.get("adjacency_floor"),
+        "scout_sources": (caps_cfg.get("scout") or {}).get("sources", []),
+    }
+
+
+@app.post("/api/generate/capabilities")
+def start_generation_from_capabilities(payload: GenerateFromCapabilitiesIn) -> dict[str, Any]:
+    """Generate `count` spaces adjacent to the portfolio from the selected
+    capabilities — near what Orange sells, never a restatement of it."""
+    try:
+        job = _generation.start_from_capabilities(
+            payload.capabilities, payload.count, research=payload.research,
+            run_critic=payload.run_critic, run_entailment=payload.run_entailment)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return _job_payload(job)
+
+
 class HypothesisIn(BaseModel):
     """Build a space the corpus cannot evidence, on evidence you supply.
 
@@ -2142,13 +2280,22 @@ if _FRONTEND_DIST.is_dir():
     app.mount("/assets", StaticFiles(directory=_FRONTEND_DIST / "assets"), name="assets")
 
     @app.get("/{full_path:path}", include_in_schema=False)
-    def spa(full_path: str) -> FileResponse:
+    def spa(full_path: str) -> Response:
+        # An /api path that reached here has no route. Answering it with the
+        # app shell made a 200 text/html that the browser could cache: after
+        # a server upgrade added the route, the stale shell kept being served
+        # from cache and the screen reported a missing route that existed.
+        if full_path == "api" or full_path.startswith("api/"):
+            return JSONResponse({"detail": f"No API route /{full_path}"}, status_code=404,
+                                headers={"Cache-Control": "no-store"})
         candidate = (_FRONTEND_DIST / full_path).resolve()
         # Only serve real files from inside the bundle; anything else is a
         # client-side route and gets the app shell.
         if full_path and candidate.is_file() and _FRONTEND_DIST in candidate.parents:
             return FileResponse(candidate)
-        return FileResponse(_FRONTEND_DIST / "index.html")
+        # The shell names the hashed bundle, so it must be revalidated: a cached
+        # shell after a deploy loads the previous build's scripts.
+        return FileResponse(_FRONTEND_DIST / "index.html", headers={"Cache-Control": "no-cache"})
 else:
     log.warning("No built frontend at %s — serving the API only. "
                 "Run `npm --prefix frontend run build` before deploying.", _FRONTEND_DIST)

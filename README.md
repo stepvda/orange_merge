@@ -53,6 +53,11 @@ number decomposes into named components.
    certifications, and capabilities.
 6. Produces market sizing, competitor analysis, briefs, pre-sales collateral,
    workflow views, and constrained portfolio plans.
+7. Maps every portfolio offer and every opportunity space to one closed
+   capability vocabulary (`config/taxonomy/capabilities.yaml`), shows which
+   required capabilities the portfolio already holds, and generates spaces
+   *adjacent* to the portfolio from those capabilities
+   (`radar capabilities map-offers | tag-spaces | generate | report`).
 
 ## The pre-sales pack
 

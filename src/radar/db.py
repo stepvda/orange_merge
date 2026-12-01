@@ -451,6 +451,41 @@ CREATE TABLE IF NOT EXISTS topic_competition (
     pipeline_version TEXT NOT NULL
 );
 
+-- ---------------------------------------------------------------------------
+-- Capabilities a space requires (radar.capabilities). Closed vocabulary in
+-- config/taxonomy/capabilities.yaml; joined at read time to the offers that
+-- rely on each capability (data/offer_capabilities.json), so remapping the
+-- offers never requires retagging the spaces.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS topic_capabilities (
+    opportunity_id  TEXT PRIMARY KEY REFERENCES opportunity_spaces(id) ON DELETE CASCADE,
+    generated_at    TEXT NOT NULL,
+    topic_version   INTEGER NOT NULL,          -- the version tagged, so staleness is detectable
+    catalogue_version TEXT NOT NULL,
+    capabilities    TEXT NOT NULL,             -- JSON [{id, role: core|supporting, why}]
+    prompt_version  TEXT NOT NULL,
+    model_version   TEXT NOT NULL,
+    pipeline_version TEXT NOT NULL
+);
+
+-- One capability-seeded search: the adjacent need the model proposed, the
+-- queries it ran, what came back, and what generation made of it. The record
+-- that lets the approach be measured (`radar capabilities report`).
+CREATE TABLE IF NOT EXISTS capability_scouts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    capability_id   TEXT NOT NULL,
+    run_at          TEXT NOT NULL,
+    refresh_id      TEXT,
+    job_id          TEXT,                      -- generation job, when run from one
+    need            TEXT NOT NULL,             -- JSON {vertical, use_case, need, terms, brief}
+    queries         TEXT NOT NULL DEFAULT '{}',-- JSON {source_id: [query, ...]}
+    by_source       TEXT NOT NULL DEFAULT '{}',-- JSON {source_id: new items stored}
+    stored          INTEGER NOT NULL DEFAULT 0,
+    created_ids     TEXT NOT NULL DEFAULT '[]',
+    updated_ids     TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_capability_scouts_cap ON capability_scouts(capability_id, run_at);
+
 CREATE TABLE IF NOT EXISTS topic_briefs (
     opportunity_id  TEXT PRIMARY KEY REFERENCES opportunity_spaces(id) ON DELETE CASCADE,
     generated_at    TEXT NOT NULL,

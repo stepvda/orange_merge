@@ -5,7 +5,7 @@ import type {
   FilterState, GenerationConstraints, GenerationJob,
   Plan, PlannerMeta, PlanRequest, PlanReport, PlanReportStatus,
   GenerationMatch, GenerationOptions, MarketSize, Meta, RadarView, SessionInfo, Topic,
-  TopicDescription, User,
+  TopicDescription, User, TopicCapabilities, CapabilityCatalogue, CapabilityPrompt,
   ChatMessage, GenerateAnywayRequest, HypothesisRequest, ScopingOpening, ScopingTurn,
   ExploreScores, FootprintReport, Landscape, WatchItem, WatchList,
 } from './types'
@@ -49,7 +49,9 @@ async function get<T>(path: string, params?: Record<string, string | string[] | 
     if (Array.isArray(value)) value.forEach((v) => url.searchParams.append(key, v))
     else url.searchParams.set(key, value)
   }
-  const res = await fetch(url.toString(), { credentials: 'same-origin' })
+  // `no-store`: API reads are live data. The HTTP cache once kept serving an
+  // older server's HTML answer for a route added since, long after a restart.
+  const res = await fetch(url.toString(), { credentials: 'same-origin', cache: 'no-store' })
   if (!res.ok) { sessionEnded(res, path); throw await failure(res, path) }
   return parse<T>(res, path)
 }
@@ -222,6 +224,10 @@ export const api = {
 
   /** Generation is a POST because it writes a derived artefact. Both calls are
    *  slow enough (one model call) that callers show a pending state. */
+  /** Map (or remap) one space's required capabilities. */
+  generateCapabilities: (id: string, force = false) =>
+    post<TopicCapabilities>(`/topics/${id}/capabilities${force ? '?force=true' : ''}`),
+  capabilityCatalogue: () => get<CapabilityCatalogue>('/capabilities'),
   generateDescription: (id: string, force = false) =>
     post<TopicDescription>(`/topics/${id}/description${force ? '?force=true' : ''}`),
 
@@ -321,6 +327,12 @@ export const api = {
    *  on that identity — separate requests would just collect 409s. */
   startGenerationFromBriefs: (descriptions: string[]) =>
     post<GenerationJob>('/generate/briefs', { descriptions }),
+  /** Spaces adjacent to the portfolio, seeded from capabilities it holds. */
+  /** The prompts a capability run sends first. Nothing is sent to the model. */
+  capabilityGenerationPrompt: (capabilities: string[], count: number) =>
+    post<CapabilityPrompt>('/generate/capabilities/prompt', { capabilities, count }),
+  startGenerationFromCapabilities: (capabilities: string[], count: number, research: boolean) =>
+    post<GenerationJob>('/generate/capabilities', { capabilities, count, research }),
 
   /* --- the scoping conversation ---------------------------------------------
    * Stateless: the transcript lives here and is posted whole on every turn, so

@@ -15,16 +15,22 @@ import json
 from typing import Any
 
 from ..config import Config
+from ..customer_scope import customer_scope_block
 
-PROMPT_VERSION_SYNTHESIS = "synth-v4"
-PROMPT_VERSION_CRITIC = "critic-v3"
-PROMPT_VERSION_SHARPEN = "sharpen-v2"
+# v5 / v4 / v3 / v3 (2026-12-01): customer scope, plain-language titles,
+# EU-or-member-states geographies.
+PROMPT_VERSION_SYNTHESIS = "synth-v5"
+PROMPT_VERSION_CRITIC = "critic-v4"
+PROMPT_VERSION_SHARPEN = "sharpen-v3"
 PROMPT_VERSION_SAME = "same-opportunity-v1"
-PROMPT_VERSION_REWRITE = "rewrite-v2"
+PROMPT_VERSION_REWRITE = "rewrite-v3"
 PROMPT_VERSION_RELEVANCE_RUBRIC = "strategic-relevance-v1"
 PROMPT_VERSION_NEXT_ACTION = "next-action-v2"
 PROMPT_VERSION_ENTAILMENT = "entail-v1"
-PROMPT_VERSION_DESCRIPTION = "describe-v1"
+#: v2 (2026-12-01): plain-language summary; "who buys and why" became a
+#: fictional customer story. Descriptions written by an older version are
+#: rewritten by the next `radar describe` (describe.DescriptionGenerator._is_stale).
+PROMPT_VERSION_DESCRIPTION = "describe-v2"
 
 
 # Worked examples (rewritten 2026-11-25). The briefing's originals were
@@ -33,32 +39,37 @@ PROMPT_VERSION_DESCRIPTION = "describe-v1"
 # titles opened with a technology. These keep the briefing's granularity but put
 # the buyer and the outcome first, and carry the "why now" and "who signs"
 # that the list shows under every title.
+#
+# Rewritten again 2026-12-01 after a content review: every buyer is now a
+# large multinational segment (Orange Business does not sell to small,
+# single-country or local-government organisations — radar.customer_scope), and
+# every title is in plain words a non-specialist manager understands.
 POSITIVE_EXAMPLES = [
-    {"statement": "Open-pit mines proving blast-zone safety compliance with private 5G video analytics at the edge",
-     "buyer": "open-pit mining operators", "use_case_phrase": "proving blast-zone safety compliance",
-     "technology_phrase": "private 5G video analytics",
+    {"statement": "Mining groups proving blast-zone safety at open-pit sites with live video analysis over private 5G",
+     "buyer": "mining groups", "use_case_phrase": "proving blast-zone safety at open-pit sites",
+     "technology_phrase": "live video analysis over private 5G",
      "why_now": "Stricter site-safety inspections and incident reporting", "who_signs": "Head of HSE"},
-    {"statement": "Motor insurers settling simple windscreen claims end to end with an agentic AI claims assistant",
+    {"statement": "Motor insurers settling simple windscreen claims end to end with an AI claims assistant",
      "buyer": "motor insurers", "use_case_phrase": "settling simple windscreen claims",
-     "technology_phrase": "agentic AI claims assistant",
+     "technology_phrase": "AI claims assistant",
      "why_now": "Claims-call surges after storms overwhelm contact centres", "who_signs": "Chief claims officer"},
-    {"statement": "Steel producers issuing EU digital product passports per batch from IoT furnace sensor data",
-     "buyer": "steel producers", "use_case_phrase": "issuing EU digital product passports per batch",
-     "technology_phrase": "IoT furnace sensor data",
+    {"statement": "Steel producers issuing EU digital product passports for every batch from furnace sensor data",
+     "buyer": "steel producers", "use_case_phrase": "issuing EU digital product passports for every batch",
+     "technology_phrase": "furnace sensor data",
      "why_now": "EU product passport obligations phase in from 2027",
      "who_signs": "Head of compliance and sustainability"},
-    {"statement": "Retail banks detecting attacks on branch WAN links with SD-WAN telemetry fed into a SOC",
-     "buyer": "retail banks", "use_case_phrase": "detecting attacks on branch WAN links",
-     "technology_phrase": "SD-WAN telemetry",
+    {"statement": "Retail banking groups spotting cyber-attacks on branch network links with SD-WAN monitoring",
+     "buyer": "retail banking groups", "use_case_phrase": "spotting cyber-attacks on branch network links",
+     "technology_phrase": "SD-WAN monitoring",
      "why_now": "DORA ICT-risk rules apply from January 2025", "who_signs": "CISO"},
-    {"statement": "Seveso chemicals plants alerting on gas exposure and worker fatigue with connected wearables",
-     "buyer": "Seveso chemicals plants", "use_case_phrase": "alerting on gas exposure and worker fatigue",
+    {"statement": "Chemicals groups warning plant workers of gas exposure and fatigue with connected wearables",
+     "buyer": "chemicals groups", "use_case_phrase": "warning plant workers of gas exposure and fatigue",
      "technology_phrase": "connected wearables",
-     "why_now": "Seveso sites under pressure after recent exposure incidents", "who_signs": "Plant HSE director"},
-    {"statement": "French ministries running LLM analysis of citizen case files in SecNumCloud confidential enclaves",
-     "buyer": "French ministries", "use_case_phrase": "LLM analysis of citizen case files",
-     "technology_phrase": "SecNumCloud confidential enclaves",
-     "why_now": "SecNumCloud now required for sensitive public data", "who_signs": "Ministry CIO"},
+     "why_now": "Seveso sites under pressure after recent exposure incidents", "who_signs": "Group HSE director"},
+    {"statement": "Pharmaceutical groups analysing confidential trial data with AI in a certified sovereign cloud",
+     "buyer": "pharmaceutical groups", "use_case_phrase": "analysing confidential trial data",
+     "technology_phrase": "AI in a certified sovereign cloud",
+     "why_now": "NIS2 brings medicine makers under EU cyber-security rules", "who_signs": "Group CIO"},
 ]
 
 # Negative examples, with the reason each fails. The last four are real titles
@@ -111,7 +122,9 @@ than the same topic delivered generically.
 
 DIVISIONAL GUIDANCE: the division is expected to shift mix toward trusted,
 higher-value services rather than to grow volume. Favour topics with a credible
-margin story over topics that merely add revenue."""
+margin story over topics that merely add revenue.
+
+{customer_scope_block(cfg)}"""
 
 
 def vocabulary_block(cfg: Config) -> str:
@@ -149,7 +162,7 @@ only the title — no description, no labels — must be able to say:
           ("settling simple windscreen claims", "scheduling MRI scanners"),
           narrower than the use-case label
   WITH  — the concrete technology, narrower than the technology label
-          ("private 5G video analytics", "ML-KEM key exchange in HSMs"),
+          ("live video analysis over private 5G", "quantum-safe encryption"),
           never just "AI", "cloud", "IoT", "data" or "digital tools"
 Shape: "<buyer> <verb-ing> <use case> with <technology>" (or "... in/on/over
 <technology>"). Return the exact words of the title that name the use case as
@@ -164,22 +177,37 @@ tender, an incident) and a "who signs" (the role that owns the budget):
 These fail and must never be emitted:
 {negatives}
 
+PLAIN LANGUAGE — the title must be understood at first reading by a business
+manager who is NOT a technical specialist, and still be complete (who, what,
+with what). Strike that balance:
+  * Use everyday words. Describe the technology by what it does
+    ("quantum-safe encryption", "a private mobile network on site", "sensors
+    that track energy use"), not by its standard, protocol or product code.
+  * No acronyms or codes beyond widely known ones (AI, 5G, IoT, EU, SD-WAN).
+    "ML-KEM", "X-Wing", "MCPTT", "RAN", "EHR", "RWZI", "SCADA" are out.
+  * No stacked jargon ("hybrid generative and transformer-based sensor
+    time-series"). One concrete technology phrase is enough.
+  * Aim for 10 to 16 words.
+
 TITLE RULES — a title that breaks one is sent back, then dropped:
   * Open with the buyer or the outcome, NEVER with a technology name.
-  * Name a concrete buyer ("regional hospital groups", "Dutch municipalities",
-    "port authorities"), not "organisations", "the public sector" or "operators".
+  * Name a concrete buyer that is a LARGE, MULTINATIONAL segment ("car makers",
+    "shipping lines", "European retail banking groups"), not "organisations",
+    "the public sector" or "operators" — and never a local, single-country or
+    small one ("Dutch municipalities", "regional hospital groups", "SMEs").
   * No hedges: never "can", "could", "may", "helps to".
   * At most one abstract word such as resilient, governed, trusted, sovereign,
     scalable, secure; "under ... control" counts as one.
   * At most 22 words.
   * The use case and the technology are both in the title (see above).
+  * Plain language (see above).
 
 WHY NOW must be an EVENT with a date or a name, taken from the evidence: a
 regulation coming into force, a deadline, a named tender, an incident, a funding
 programme. Not a trend ("growing adoption", "rising demand", "is shifting to")
 and not a restatement of the title. Under 100 characters.
 
-WHO SIGNS is ONE role that owns the budget ("Head of HSE", "Trust CIO"), never
+WHO SIGNS is ONE role that owns the budget ("Head of HSE", "Group CIO"), never
 a list of roles separated by slashes.
 
 THE SWAP TEST: replace the vertical with another one. If the title is still true,
@@ -266,7 +294,7 @@ OUTPUT — a single JSON object:
       "who_signs": "<ONE role that owns the budget, e.g. 'Head of HSE'>",
       "domains": ["<domain id>", ...],
       "personas": ["<persona id>", ...],
-      "geographies": ["<ISO 3166-1 alpha-2 code or EU>", ...],
+      "geographies": ["<ISO 3166-1 alpha-2 code, or EU — never EU together with an EU member state>", ...],
       "why_hot": [
         {{"claim": "<one sentence, no invented numbers>", "signals": ["SIG-...", ...]}}
       ],
@@ -424,6 +452,15 @@ your per-test judgements — one failure caps the whole score.
   I. TITLE ALONE. Cover everything but the title. Can you say WHO buys, WHAT
      concrete use case, and WITH WHICH concrete technology — each narrower than
      its taxonomy label? If any of the three is missing or only a label, fail.
+  J. CUSTOMER SCOPE. Orange Business sells only to large organisations that
+     operate across several countries. If the buyer is local or regional
+     government, a hospital or care provider, a small or mid-sized business,
+     or an organisation that operates in one country only, score 1 and
+     reject — no rewording fixes the wrong buyer.
+  K. PLAIN LANGUAGE. Would a business manager who is not a technical
+     specialist understand the title at first reading? Unexplained acronyms,
+     protocol or product codes, or stacked jargon fail; offer a plainer
+     revised_statement that keeps it complete.
 
 Scoring anchors:
   5 — as good as the client's own worked examples; ship it
@@ -567,11 +604,24 @@ CITED_SECTIONS = ("what_is_changing", "competitive_landscape")
 
 DESCRIPTION_SECTIONS = {
     "summary": "Two or three sentences a salesperson could read out. What the opportunity is, "
-               "for whom, and why it exists now.",
+               "for whom, and why it exists now. PLAIN WORDS: a business manager who is not a "
+               "technical specialist must understand it at first reading — no acronyms beyond "
+               "widely known ones (AI, 5G, IoT, EU), no protocol or product codes, no jargon.",
     "what_is_changing": "What has changed in the market to open this. Regulation, technology "
                         "maturity, buying behaviour. EVERY claim cited.",
-    "who_buys_and_why": "Which role signs, which role feels the pain, and what event triggers "
-                        "them to act. Be concrete about the pain in operational terms.",
+    # Key kept as `who_buys_and_why` so stored descriptions, the PDF brief and
+    # the presales context still find it; the content is now a story
+    # (2026-12-01 review).
+    "who_buys_and_why": "A SHORT FICTIONAL EXAMPLE STORY, 4-6 sentences, ALWAYS in this shape: "
+                        "Customer X has problem Y, and Orange can offer solution Z — ending "
+                        "happily. Open with the words \"Fictional example:\". X is an invented "
+                        "but typical large multinational buyer of this space, described by "
+                        "segment and role, NEVER given a company name (e.g. \"a European food "
+                        "group with plants across Europe, whose head of operations...\"). Y "
+                        "is the concrete operational problem and the event that forces them to "
+                        "act. Z is what Orange delivers, built only from the supplied Orange "
+                        "assets. End with the happy outcome for the customer, described in "
+                        "words — no figures. Plain words throughout.",
     "what_orange_would_deliver": "The shape of the engagement, built ONLY from the named Orange "
                                  "assets supplied. What is assembled, in what order.",
     "why_orange_can_win": "The specific reason Orange rather than the alternatives — named assets "
@@ -1671,7 +1721,8 @@ SCOPING_OPENING_SUGGESTIONS = (
 def sharpen_system_prompt(cfg: Config) -> str:
     """One rewrite of a title that broke the deterministic title rules."""
     return f"""MOCK_KIND=sharpen
-You rewrite opportunity-space titles for Orange Business so they are specific.
+You rewrite opportunity-space titles for Orange Business so they are specific
+and in plain words a non-specialist manager understands.
 
 {examples_block()}
 
@@ -1724,9 +1775,20 @@ def rewrite_system_prompt(cfg: Config) -> str:
 
 You are sharpening an opportunity space that is ALREADY on the radar. Its
 taxonomy cell (vertical x use case x technology) is fixed and must not change.
-The current title is too general: someone reading only the title cannot tell
-which buyer, which concrete use case and which concrete technology it is about.
-The new title must make all three explicit, each narrower than its label.
+The current title is either too general — someone reading only the title cannot
+tell which buyer, which concrete use case and which concrete technology it is
+about — or too hard to understand: acronyms, protocol names and stacked jargon
+that only a specialist can read. The new title must make all three explicit,
+each narrower than its label, IN PLAIN WORDS a non-specialist manager
+understands at first reading. Keep it complete; simpler is not vaguer.
+Write `outcome` and `orange_angle` in the same plain words.
+
+KEEP THE BUYER THE EVIDENCE IS ABOUT. Never replace it with a different buyer
+to satisfy the customer-scope rule: a Dutch-municipality tender does not
+become "European government agencies", an NHS trust does not become
+"pharmaceutical groups". If the evidence's buyer is out of scope, keep it and
+return "out_of_scope": true. The `statement` is always a title, never a note
+about the title — put any comment in `note`.
 Rewrite its title and the parts the title is built from, using ONLY the evidence
 given — you are reorganising evidence, not recalling what you know.
 
@@ -1741,4 +1803,5 @@ Return JSON:
   "technology_phrase": "<the words of the title naming the concrete technology>",
   "why_now": "<why now, from the evidence>",
   "outcome": "<outcome>", "orange_angle": "<Orange's angle>", "who_signs": "<who signs>",
-  "too_generic": false, "note": "<one line on what you changed and why>"}}"""
+  "too_generic": false, "out_of_scope": false,
+  "note": "<one line on what you changed and why>"}}"""

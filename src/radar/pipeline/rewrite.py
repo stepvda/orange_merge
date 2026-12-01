@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from .. import customer_scope
 from ..config import Config
 from ..db import Database, js, unjs
 from ..embeddings import Embedder
@@ -84,6 +85,18 @@ class StatementRewriter:
             (topic_id,))]
 
     def _rewrite_one(self, row: dict[str, Any]) -> dict[str, Any]:
+        # A space whose buyer Orange Business does not sell to is not
+        # rewritten: given the scope rule, the model "fixed" such spaces by
+        # inventing a different buyer the evidence never mentions (2026-12-01:
+        # NHS trusts became pharmaceutical groups). It belongs to
+        # `radar scope apply`, not to a new title.
+        if (scope := customer_scope.rule_verdict(self.cfg, row.get("buyer") or "",
+                                                 row.get("statement") or "")) is not None:
+            return {"id": row["id"], "old": row["statement"], **{name: row.get(name) for name in FIELDS},
+                    "critic_score": None, "old_critic_score": row.get("critic_score"),
+                    "critic_notes": scope.reason, "too_generic": False,
+                    "note": "out of customer scope: run `radar scope apply`",
+                    "status": "out of scope", "apply": False}
         evidence = self._evidence(row["id"])
         payload = {"signals": evidence}
         current = {k: row.get(k) for k in ("vertical", "use_case", "technology", "statement")}
@@ -136,6 +149,18 @@ class StatementRewriter:
         candidate, out, rules_ok, score, notes = best
         passed = rules_ok and (score is None or score >= self.synth.critic_min)
         changed = candidate.statement.strip() != (row["statement"] or "").strip()
+        # Two ways the model can return something that is not a usable title:
+        # flagging the buyer as out of scope, or writing its verdict into the
+        # title field ("Too generic: evidence only supports ...", 2026-12-01).
+        not_a_title = candidate.statement.strip().lower().startswith(("too generic", "out of scope"))
+        if out.get("out_of_scope") or not_a_title or (
+                customer_scope.rule_verdict(self.cfg, candidate.buyer, candidate.statement) is not None):
+            return {"id": row["id"], "old": row["statement"], **{name: row.get(name) for name in FIELDS},
+                    "critic_score": score, "old_critic_score": row.get("critic_score"),
+                    "critic_notes": notes, "too_generic": bool(out.get("too_generic")),
+                    "note": str(out.get("note") or "") or "no usable title returned",
+                    "status": "out of scope" if out.get("out_of_scope") else "still generic",
+                    "apply": False}
         return {
             "id": row["id"],
             "old": row["statement"],

@@ -446,6 +446,9 @@ export interface Topic {
   market_size?: MarketSize[]
   description?: TopicDescription | null
   brief?: BriefMeta | null
+  /** Detail endpoint only: what delivering the space takes, joined to the
+   *  offers that rely on each capability. Null until the space is tagged. */
+  capabilities?: TopicCapabilities | null
   /** List rows carry the headline figure only. */
   market_size_summary?: {
     method: string; sam_base: number | null; tam_base: number | null; confidence: string
@@ -761,7 +764,18 @@ export interface GenerationJob {
   requested: number
   /** `grid` covers the evidenced taxonomy grid; `brief` answers one written
    *  description. They differ in what steers the model, not in what validates it. */
-  kind: 'grid' | 'brief'
+  kind: 'grid' | 'brief' | 'capability'
+  /** `capability` runs: the capabilities they start from and the adjacent
+   *  needs the model proposed (one brief per need). */
+  capabilities?: string[]
+  needs?: CapabilityNeed[]
+  /** Capability runs: searches done/total in the current round. */
+  research_done?: number
+  research_total?: number
+  /** Seconds left (null once finished), and seconds since the run started.
+   *  A prior from the request's size, blended into the observed pace. */
+  eta_seconds?: number | null
+  elapsed_seconds?: number
   /** Set only when the run answers exactly one brief; a run answering three has
    *  no single brief to name. `briefs` is the truth. */
   brief: string | null
@@ -1176,6 +1190,9 @@ export interface PortfolioOffer {
   /** CRM catalogue products matched to this offer by name. */
   crm_products?: string[]
   pipeline?: PortfolioPipelineLink
+  /** Capabilities the offer relies on (data/offer_capabilities.json); absent
+   *  until `radar capabilities map-offers` has run for this offer. */
+  capabilities?: CapabilityAssignment[]
 }
 
 export interface PortfolioReference {
@@ -1225,4 +1242,107 @@ export interface Portfolio {
     svps_with_figures: number
   } | null
   counts: Record<string, number>
+  /** The capability vocabulary and how much of the catalogue is mapped. */
+  capabilities?: {
+    version: string
+    items: CapabilityDef[]
+    mapped_offers: number
+    mapped_at: string | null
+  }
+}
+
+/** One entry of config/taxonomy/capabilities.yaml. */
+export interface CapabilityDef {
+  id: string
+  label: string
+  group: string
+  group_label: string
+  definition: string
+  technologies: string[]
+  generic?: boolean
+}
+
+/** A capability as assigned to an offer or a space. */
+export interface CapabilityAssignment {
+  id: string
+  role: 'core' | 'supporting'
+  why: string
+}
+
+export interface TopicCapability extends CapabilityAssignment {
+  label: string
+  group: string
+  group_label: string
+  definition: string
+  offers: { id: string; name: string; role: 'core' | 'supporting' }[]
+  offer_count: number
+  in_portfolio: boolean
+  portfolio_strength: 'core' | 'supporting' | 'none'
+  /** Needed by nearly everything; never what makes a space adjacent. */
+  generic: boolean
+}
+
+export interface TopicCapabilities {
+  generated_at: string
+  stale: boolean
+  catalogue_version: string
+  items: TopicCapability[]
+  covered: number
+  total: number
+  core_gaps: string[]
+  /** A core, non-generic capability of the space is the core of some offer. */
+  adjacent: boolean
+  adjacent_via: string[]
+  offers_mapped: boolean
+}
+
+/** GET /api/capabilities: the vocabulary with portfolio and radar counts. */
+export interface CapabilityCatalogueItem extends CapabilityDef {
+  offers: number
+  core_offers: number
+  offer_names: string[]
+  spaces: number
+  last_scouted: string | null
+  needs_scouted: number
+}
+
+export interface CapabilityCatalogue {
+  version: string
+  items: CapabilityCatalogueItem[]
+  offers_mapped: number
+  max_per_run: number
+  adjacency_floor: number | null
+}
+
+/** One evidence group a capability run generates from (older runs: a need). */
+export interface CapabilityNeed {
+  capability: string
+  /** The selected capabilities the group's evidence was searched for, most frequent first. */
+  capabilities: string[]
+  label?: string
+  keyphrases?: string[]
+  signals?: number
+  publishers?: number
+  vertical: string
+  use_case: string
+  need: string
+  terms: string[]
+  brief: string
+}
+
+/** POST /api/generate/capabilities/prompt */
+export interface CapabilityPrompt {
+  model: string
+  terms_temperature: number
+  count: number
+  /** Evidence groups the first round generates from. */
+  groups: number
+  max_rounds: number
+  calls: { capabilities: number; labels: string[]; system: string; user: string }[]
+  synthesis_system: string
+  synthesis_temperature: number
+  passes_per_need: number
+  parallel_briefs: number
+  adjacency_floor: number | null
+  scout_sources: string[]
 }

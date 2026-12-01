@@ -193,16 +193,23 @@ class LLMClient:
     def _build_client(self):
         from openai import OpenAI
 
+        # Per-request timeout. The SDK default is 600 s, and on 2026-12-01 the
+        # proxy left requests hanging long enough to stall a generation run for
+        # eight minutes. 180 s covers the longest calls (descriptions, up to
+        # 8,000 tokens); a timeout raises into the retry loop in `complete`.
+        timeout = float(os.getenv("RADAR_LLM_TIMEOUT", "180"))
+
         if self.provider == "deepseek":
             key = os.getenv("DEEPSEEK_API_KEY")
             if not key:
                 raise LLMError("DEEPSEEK_API_KEY is not set. Copy .env.example to .env and fill it in.")
-            return OpenAI(api_key=key, base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"))
+            return OpenAI(api_key=key, base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+                          timeout=timeout)
         if self.provider == "openai":
             key = os.getenv("OPENAI_API_KEY")
             if not key:
                 raise LLMError("OPENAI_API_KEY is not set.")
-            return OpenAI(api_key=key, base_url=os.getenv("OPENAI_BASE_URL") or None)
+            return OpenAI(api_key=key, base_url=os.getenv("OPENAI_BASE_URL") or None, timeout=timeout)
         if self.provider == "ollama":
             # Sovereign / local deployment path (NFR-05). Ollama needs no key.
             return OpenAI(api_key="ollama", base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"))

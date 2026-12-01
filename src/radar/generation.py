@@ -50,7 +50,8 @@ from .llm import LLMClient
 from .pipeline.actions import NextActionGenerator
 from .pipeline.describe import DescriptionGenerator
 from .pipeline.enrich import Enricher
-from . import scouting
+from . import capability_search, scouting
+from .capabilities import SpaceCapabilityTagger, load_catalogue
 from .pipeline.synthesis import (GenerationConstraints, SynthesisProgress, SynthesisStats,
                                 Synthesiser)
 from .scoring import ScoringEngine
@@ -86,6 +87,26 @@ MAX_BRIEF_CHARS = 600
 #: calls — a list is not a cheaper way to ask for twenty spaces.
 MAX_BRIEFS_PER_RUN = 5
 
+#: Capability runs ask for more needs than spaces, because some needs do not
+#: survive curation: ceil(OVERASK x still-missing) + 1 per round, at most
+#: MAX_NEEDS_PER_ROUND, over at most `capabilities.max_rounds` rounds.
+CAPABILITY_OVERASK = 1.5
+MAX_NEEDS_PER_ROUND = 30
+
+#: Rough priors for the ETA, in seconds, used until the run's own pace is
+#: known (see GenerationJob.eta_seconds). Taken from the runs of 2026-11-30 and
+#: 2026-12-01; they only have to be the right order of magnitude, because the
+#: estimate shifts to the observed pace as soon as there is one.
+_ETA = {
+    "start": 20,            # readiness, refresh row, model client
+    "grid_per_space": 55,   # synthesis per requested space on the grid path
+    "brief": 60,            # one brief: retrieval, 3 passes, critic, entailment
+    "brief_research": 120,  # the on-demand search for a written brief
+    "plan": 45,             # one capability planning round (calls run together)
+    "search": 240,          # one round of capability searches (concurrent)
+    "finish_per_space": 35, # enrich, link, score, actions, size, competition, describe, capabilities
+}
+
 #: Runs kept for inspection after they finish. The screen shows the last few so
 #: a reload does not lose the record of what was just generated.
 HISTORY_LIMIT = 20
@@ -104,6 +125,7 @@ STAGE_LABELS: tuple[tuple[str, str], ...] = (
     ("size", "Sizing the market"),
     ("competition", "Reading the competitive field"),
     ("describe", "Writing the detailed description"),
+    ("capabilities", "Mapping the capabilities each space requires"),
 )
 
 
@@ -130,6 +152,20 @@ class GenerationJob:
     #: it. What is collected goes through the ordinary gate and is recorded
     #: against this run, so the departure is traceable rather than silent.
     research: bool = False
+    #: `capability` runs: the capabilities selected, the needs the model
+    #: planned on them (one brief each, over all rounds), and the
+    #: capability_scouts row of each need.
+    capabilities: list[str] = field(default_factory=list)
+    needs: list[dict[str, Any]] = field(default_factory=list)
+    scout_ids: list[int] = field(default_factory=list)
+    #: Searches done/total in the current round, for the progress bar.
+    research_done: int = 0
+    research_total: int = 0
+    #: For the ETA: a prior estimate of the whole run, and when it started
+    #: running (monotonic clock).
+    prior_seconds: float = 0.0
+    _started: float | None = field(default=None, repr=False)
+    _high: float = field(default=0.0, repr=False)
     status: str = "queued"          # queued | running | done | error | cancelled
     stage: str | None = None
     stages_done: list[str] = field(default_factory=list)
@@ -185,16 +221,26 @@ class GenerationJob:
 
     @property
     def progress(self) -> float:
-        """How far along, in 0..1, without claiming more than is true.
+        """How far along, in 0..1, without claiming more than is true. Never
+        goes backwards: a capability run's second round starts its searches
+        again, and a bar that dropped would read as a run that lost work."""
+        value = self._raw_progress()
+        with self._lock:
+            self._high = max(self._high, value)
+            return round(self._high, 4)
 
-        Synthesis owns the first `_SYNTHESIS_SHARE` of the bar because it is the
-        long pole — the six finishing stages together are a fraction of one
+    def _raw_progress(self) -> float:
+        """Synthesis owns the first `_SYNTHESIS_SHARE` of the bar because it is the
+        long pole — the finishing stages together are a fraction of one
         model-bound round. Inside it, the fraction is the larger of two honest
         readings: spaces created against spaces asked for, and evidence read
         against the evidence budget for this round. The second is CAPPED below
         1, because reading every cluster is not the same as producing anything,
         and a bar that reached the end on evidence alone would promise a result
         the run may not have.
+
+        A capability run spends a real share of its time searching, so its
+        pre-finishing share is split: searches done, then briefs answered.
         """
         if self.status in ("done", "error", "cancelled"):
             return 1.0
@@ -203,12 +249,46 @@ class GenerationJob:
         # 28% would park a researched run one seventh short of done forever.
         finishing = [key for key, _ in STAGE_LABELS if key not in ("synthesise", "research")]
         completed = sum(1 for key in finishing if key in self.stages_done)
+        share = 0.75 if self.kind == "capability" else _SYNTHESIS_SHARE
         if "synthesise" not in self.stages_done:
             by_created = len(self.created_ids) / self.requested if self.requested else 0.0
-            by_evidence = (self.units_done / self.units_total) if self.units_total else 0.0
-            inner = max(min(1.0, by_created), min(_EVIDENCE_CEILING, by_evidence))
-            return round(_SYNTHESIS_SHARE * inner, 4)
-        return round(_SYNTHESIS_SHARE + (1 - _SYNTHESIS_SHARE) * (completed / len(finishing)), 4)
+            by_units = (self.units_done / self.units_total) if self.units_total else 0.0
+            if self.kind == "capability":
+                searched = (self.research_done / self.research_total) if self.research_total else 0.0
+                by_units = 0.35 * searched + 0.65 * by_units if self.research else by_units
+            inner = max(min(1.0, by_created), min(_EVIDENCE_CEILING, by_units))
+            return share * inner
+        return share + (1 - share) * (completed / len(finishing))
+
+    def started(self) -> None:
+        import time
+        self._started = time.monotonic()
+
+    @property
+    def elapsed_seconds(self) -> int:
+        import time
+        return int(time.monotonic() - self._started) if self._started is not None else 0
+
+    @property
+    def eta_seconds(self) -> int | None:
+        """Seconds left, or None when finished.
+
+        A prior estimate from the size of the request, blended into the run's
+        observed pace (elapsed / progress) as progress accumulates: early on
+        the observed pace is noise, by a third of the way through it is the
+        better guide. Floored at 15 s while running, so it never claims "done"
+        before it is.
+        """
+        if self.status in ("done", "error", "cancelled"):
+            return None
+        elapsed = self.elapsed_seconds
+        progress = self.progress
+        prior = max(self.prior_seconds, 30.0)
+        total = prior
+        if progress >= 0.03 and elapsed > 0:
+            weight = min(1.0, progress / 0.35)
+            total = (1 - weight) * prior + weight * (elapsed / progress)
+        return int(max(15, total - elapsed))
 
     def as_dict(self) -> dict[str, Any]:
         with self._lock:
@@ -225,6 +305,12 @@ class GenerationJob:
             # the other two were not asked for.
             "brief": self.briefs[0] if len(self.briefs) == 1 else None,
             "briefs": list(self.briefs),
+            "capabilities": list(self.capabilities),
+            "needs": list(self.needs),
+            "research_done": self.research_done,
+            "research_total": self.research_total,
+            "eta_seconds": self.eta_seconds,
+            "elapsed_seconds": self.elapsed_seconds,
             "units_total": self.units_total,
             "units_done": self.units_done,
             "unit_label": self.unit_label,
@@ -241,7 +327,7 @@ class GenerationJob:
             # stalled before it started.
             "stages": [{"id": key, "label": label, "done": key in self.stages_done}
                        for key, label in STAGE_LABELS
-                       if key != "research" or self.research],
+                       if key != "research" or self.research or self.kind == "capability"],
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "refresh_id": self.refresh_id,
@@ -419,6 +505,40 @@ class GenerationService:
             started_at=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         ), run_critic, run_entailment)
 
+    def start_from_capabilities(self, capability_ids: list[str] | None, count: int,
+                                research: bool = True, run_critic: bool = True,
+                                run_entailment: bool = True) -> GenerationJob:
+        """`count` spaces adjacent to the portfolio, drawing on the selected
+        capabilities (all of them when none are given).
+
+        The model plans needs that each combine 1-3 selected capabilities
+        (at least one not generic), the trusted sources are searched for each,
+        and each need is answered as a written brief, with an adjacency floor
+        so what comes back is near what Orange sells but not a restatement of
+        it. Needs are over-asked and the run goes round again when it falls
+        short, up to `capabilities.max_rounds`.
+        """
+        catalogue = load_catalogue()
+        ids = list(dict.fromkeys(c for c in (capability_ids or []) if c)) or [c.id for c in catalogue.items]
+        unknown = [c for c in ids if c not in catalogue]
+        if unknown:
+            raise ValueError(f"Unknown capability id(s): {unknown}")
+        if not any(not catalogue.by_id[c].generic for c in ids):
+            raise ValueError("Select at least one capability that is not generic (consulting, "
+                             "integration and the like only ever accompany another).")
+        if count < 1 or count > MAX_PER_RUN:
+            raise ValueError(f"Ask for between 1 and {MAX_PER_RUN} spaces; {count} was requested.")
+        return self._enqueue(GenerationJob(
+            id=self._next_id(),
+            requested=count,
+            constraints=GenerationConstraints(),
+            kind="capability",
+            capabilities=ids,
+            research=research,
+            unit_label="brief",
+            started_at=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        ), run_critic, run_entailment)
+
     def start(self, count: int, constraints: GenerationConstraints,
               run_critic: bool = True, run_entailment: bool = True) -> GenerationJob:
         if count < 1 or count > MAX_PER_RUN:
@@ -441,6 +561,10 @@ class GenerationService:
         # calls, and fail at the deduplication step with an import error.
         if (reason := self.encoder_reason()) is not None:
             raise ValueError(reason)
+        # Before the thread starts, so the first poll already shows an estimate
+        # rather than the floor.
+        job.prior_seconds = self._prior_seconds(job)
+        job.started()
         with self._lock:
             current = self._jobs.get(self._active) if self._active else None
             if current and current.status in ("queued", "running"):
@@ -499,7 +623,12 @@ class GenerationService:
             job.status = "running"
             llm = LLMClient(max_retries=self.cfg.settings["llm"]["max_retries"])
             job.refresh_id = self._open_refresh(job, reference_date)
-            if job.kind == "brief":
+            if job.kind == "capability":
+                catalogue = load_catalogue()
+                selected = "all" if len(job.capabilities) == len(catalogue.items) else str(len(job.capabilities))
+                job.say(f"Run {job.id} started: {job.requested} space(s) requested from {selected} "
+                        f"of {len(catalogue.items)} portfolio capabilities.")
+            elif job.kind == "brief":
                 job.say(f"Run {job.id} started from {len(job.briefs)} written brief(s).")
                 for index, brief in enumerate(job.briefs, 1):
                     job.say(f"Brief {index}: “{brief}”")
@@ -533,11 +662,18 @@ class GenerationService:
                 job.stages_done.append("research")
 
             # -- stage 1: synthesis, the only creative step ------------------
-            job.stage = "synthesise"
+            # A capability run plans and searches first; it sets its own stages.
+            job.stage = "research" if job.kind == "capability" else "synthesise"
+            floor = None
+            if job.kind == "capability":
+                floor = (self.cfg.settings.get("capabilities") or {}).get("adjacency_floor")
+                floor = float(floor) if floor is not None else None
             synth = Synthesiser(self.cfg, self.db, llm, self.embedder(),
-                                constraints=job.constraints)
-            if job.kind == "brief":
-                stats = self._run_briefs(job, synth, run_critic, run_entailment)
+                                constraints=job.constraints, adjacency_floor=floor)
+            if job.kind == "capability":
+                stats = self._run_capabilities(job, llm, synth, run_critic, run_entailment)
+            elif job.kind == "brief":
+                stats = self._run_briefs(job, synth, run_critic, run_entailment, job.briefs)
             else:
                 stats = synth.run(
                     job.refresh_id, run_critic=run_critic, run_entailment=run_entailment,
@@ -592,56 +728,210 @@ class GenerationService:
                     self._active = None
 
     def _run_briefs(self, job: GenerationJob, synth: Synthesiser,
-                    run_critic: bool, run_entailment: bool) -> SynthesisStats:
-        """Answer each brief in turn and report the passes as one run.
+                    run_critic: bool, run_entailment: bool, briefs: list[str],
+                    scout_ids: list[int] | None = None,
+                    payloads: list[dict[str, Any]] | None = None,
+                    cluster_path: bool = False, limit: int | None = None) -> SynthesisStats:
+        """Answer each brief and report the passes as one run.
 
-        Sequential rather than concurrent on purpose: `_persist` resolves the
-        DR-03 identity rule by reading the taxonomy triple and then writing it,
-        and two briefs converging on the same cell in parallel would race that
-        read. They are cheap to run in order — one retrieval and one generation
-        pass each — and the sequence is also what makes the log readable.
+        The expensive part of a brief (retrieval, three generation passes, the
+        critic, the entailment check) runs for several briefs at once
+        (`generation.parallel_briefs`). Writing does NOT: `_persist` resolves
+        the DR-03 identity rule by reading the taxonomy triple and then writing
+        it, so each brief's result is committed here, on this thread, in the
+        order the briefs finish. Two briefs converging on one cell therefore
+        still resolve as create-then-update, never as a race.
 
         A brief that retrieves nothing is not an error. It creates nothing, says
-        why, and the next brief runs regardless: the corpus answering two of
-        three questions is exactly the outcome §4.1 asks to be reportable.
+        why, and the others run regardless: the corpus answering two of three
+        questions is exactly the outcome §4.1 asks to be reportable.
         """
-        total = len(job.briefs)
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        total = len(briefs)
         combined = SynthesisStats()
-        created_before: list[str] = []
-        for index, brief in enumerate(job.briefs):
+        if not total:
+            return combined
+        workers = max(1, min(total, int((self.cfg.settings.get("generation") or {})
+                                        .get("parallel_briefs", 4))))
+        base_created = list(job.created_ids)
+        job.observe(SynthesisProgress(round=job.round or 1, units_total=total, units_done=0,
+                                      unit_label="brief", created=tuple(base_created)))
+        if total > 1:
+            job.say(f"Answering {total} brief(s), {workers} at a time.")
+
+        def prepare(index: int):
+            brief = briefs[index]
+            say = (lambda m: job.say(f"[{index + 1}/{total}] {m}")) if total > 1 else job.say
             if job.cancelled:
-                job.say(f"Cancelled after {index} of {total} brief(s).")
-                break
-            if total > 1:
-                job.say(f"Brief {index + 1} of {total}: “{brief}”")
+                return index, SynthesisStats(), [], None
+            try:
+                stats, survivors = synth.prepare_brief(
+                    brief, run_critic, run_entailment, progress=say, cancelled=lambda: job.cancelled,
+                    payload=payloads[index] if payloads else None, cluster_path=cluster_path)
+                return index, stats, survivors, None
+            except Exception as exc:  # noqa: BLE001 — one brief failing must not stop the rest
+                return index, SynthesisStats(), [], f"{type(exc).__name__}: {exc}"
 
-            # Each pass reports its own position from 1; the screen is watching
-            # one run. Rebase the tick onto the whole set so the bar advances
-            # across briefs instead of resetting on each, and hand it the ids
-            # created so far — `observe` keeps the longer list, so a per-brief
-            # list would look like the count going backwards.
-            def tick(progress: SynthesisProgress, _offset: int = index,
-                     _seen: list[str] = created_before) -> None:
+        done = 0
+        surplus = 0
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="brief") as pool:
+            futures = [pool.submit(prepare, i) for i in range(total)]
+            for future in as_completed(futures):
+                if future.cancelled():
+                    continue
+                index, part, survivors, error = future.result()
+                label = f"Brief {index + 1} of {total}" if total > 1 else "The brief"
+                reached = limit is not None and len(combined.created_ids) >= limit
+                if reached and survivors:
+                    # The round over-asks on purpose; once it has what was
+                    # asked for, a further result is not written. Briefs not
+                    # yet started are cancelled below.
+                    surplus += 1
+                    job.say(f"{label}: target reached, its candidate was not added.")
+                    part = SynthesisStats()
+                elif error:
+                    job.say(f"{label} failed ({error}).")
+                else:
+                    # Serial write, on this thread only.
+                    synth.commit_brief(survivors, job.refresh_id or "", part)
+                    job.say(f"{label}: {len(part.created_ids)} space(s) created, "
+                            f"{len(part.updated_ids)} refreshed.")
+                if scout_ids and index < len(scout_ids):
+                    capability_search.record_outcome(self.db, scout_ids[index],
+                                                     part.created_ids, part.updated_ids)
+                combined.absorb(part)
+                done += 1
+                if limit is not None and len(combined.created_ids) >= limit:
+                    for pending in futures:
+                        pending.cancel()
                 job.observe(SynthesisProgress(
-                    round=_offset + 1,
-                    units_total=progress.units_total * total,
-                    units_done=progress.units_total * _offset + progress.units_done,
-                    unit_label=progress.unit_label,
-                    created=tuple(_seen) + tuple(progress.created),
-                ))
-
-            part = synth.run_from_brief(
-                job.refresh_id or "", brief, run_critic=run_critic,
-                run_entailment=run_entailment, progress=job.say,
-                cancelled=lambda: job.cancelled, tick=tick,
-            )
-            combined.absorb(part)
-            created_before = list(combined.created_ids)
-            if total > 1:
-                job.say(f"Brief {index + 1} of {total}: "
-                        f"{len(part.created_ids)} space(s) created, "
-                        f"{len(part.updated_ids)} refreshed.")
+                    round=job.round or 1, units_total=total, units_done=done, unit_label="brief",
+                    created=tuple(base_created) + tuple(combined.created_ids)))
         return combined
+
+    def _run_capabilities(self, job: GenerationJob, llm: LLMClient, synth: Synthesiser,
+                          run_critic: bool, run_entailment: bool) -> SynthesisStats:
+        """Evidence first: search by capability, group what came back, generate
+        from the strongest groups; again if short, up to `capabilities.max_rounds`.
+
+        Earlier versions planned buyer needs first and then looked for evidence
+        on each; the needs were sharper than anything the sources returned, and
+        the model rightly declined to build on them (0 spaces from 28 needs in
+        three test runs). Here the evidence comes first and the steer is broad —
+        "a space delivered with these capabilities, for the buyer this evidence
+        shows" — so the buyer, the use case and the technology come from what
+        was found.
+        """
+        catalogue = load_catalogue()
+        conf = self.cfg.settings.get("capabilities") or {}
+        max_rounds = int(conf.get("max_rounds", 3))
+        per_round = int(conf.get("search_per_round", 8))
+        combined = SynthesisStats()
+        used: set[str] = set()
+        searched: set[str] = set()
+        rounds = 0
+        for round_no in range(1, max_rounds + 1):
+            remaining = job.requested - len(combined.created_ids)
+            if remaining <= 0 or job.cancelled:
+                break
+            rounds = round_no
+            job.round = round_no
+            job.stage = "research"
+
+            # 1. Search: the next capabilities in rotation, on model-written market terms.
+            if job.research:
+                batch = [c for c in capability_search.search_rotation(
+                    self.db, job.capabilities, len(job.capabilities), catalogue) if c not in searched]
+                batch = batch[:max(per_round, remaining * 2)]
+                if batch:
+                    searched |= set(batch)
+                    job.say(f"Round {round_no}: searching for market evidence on {len(batch)} "
+                            f"capabilit{'y' if len(batch) == 1 else 'ies'}: "
+                            + ", ".join(catalogue.label(c) for c in batch))
+                    units = capability_search.capability_terms(llm, batch, catalogue)
+
+                    def progress_search(done: int, total: int) -> None:
+                        job.research_done, job.research_total = done, total
+                    job.research_done, job.research_total = 0, 0
+                    try:
+                        found = capability_search.scout_needs(
+                            self.cfg, self.db, llm, units, job.refresh_id or "", job_id=job.id,
+                            embedder=self.embedder(), classify=True, progress=job.say,
+                            on_search=progress_search)
+                        research = job.stats.setdefault("research", {"capabilities": 0, "stored": 0})
+                        research["capabilities"] += len(found)
+                        research["stored"] += sum(int(f.get("stored") or 0) for f in found)
+                    except Exception as exc:  # noqa: BLE001 — a failed search is not a failed run
+                        job.say(f"The search failed ({type(exc).__name__}: {exc}). "
+                                f"Continuing with the evidence already collected.")
+                elif round_no > 1:
+                    job.say(f"Round {round_no}: every selected capability has been searched in this run.")
+
+            # 2. Group the capability evidence (this run's and earlier runs').
+            groups = capability_search.evidence_groups(
+                self.cfg, self.db, self.embedder(), job.capabilities, exclude=used,
+                overlap=synth.portfolio_overlap,
+                offer_threshold=float(conf.get("group_offer_threshold", 0.65)),
+                space_threshold=float(conf.get("group_space_threshold", 0.70)))
+            ask = min(MAX_NEEDS_PER_ROUND, int(-(-CAPABILITY_OVERASK * remaining // 1)) + 1)
+            chosen = groups[:ask]
+            job.say(f"Round {round_no}: {len(groups)} evidence group(s) not yet covered by the radar; "
+                    f"generating from the {len(chosen)} strongest.")
+            if not chosen:
+                if job.research and len(searched) < len(job.capabilities):
+                    continue
+                job.say("No evidence group is left to generate from.")
+                break
+            briefs, scout_ids = [], []
+            for group in chosen:
+                used.add(group.key)
+                brief = capability_search.group_brief(catalogue, group)
+                caps = " + ".join(catalogue.label(c) for c in group.capabilities)
+                job.say(f"  [{caps}] {group.label} — {len(group.signal_ids)} signals from "
+                        f"{group.publishers} publishers")
+                entry = group.summary() | {"capability": group.capabilities[0], "need": group.label,
+                                           "vertical": "", "use_case": "", "terms": [], "brief": brief}
+                job.needs.append(entry)
+                job.briefs.append(brief)
+                briefs.append(brief)
+                with self.db.cursor() as cur:
+                    cur.execute("INSERT INTO capability_scouts (capability_id, run_at, refresh_id, job_id, "
+                                "need, stored) VALUES (?,?,?,?,?,?)",
+                                (group.capabilities[0],
+                                 dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                                 job.refresh_id, job.id, js(entry), 0))
+                    scout_ids.append(int(cur.lastrowid or 0))
+            job.scout_ids += scout_ids
+
+            # 3. Generate, a few groups at a time; committed one by one.
+            job.stage = "synthesise"
+            part = self._run_briefs(job, synth, run_critic, run_entailment, briefs, scout_ids,
+                                    payloads=[g.payload for g in chosen], cluster_path=True,
+                                    limit=remaining)
+            combined.absorb(part)
+            job.created_ids = list(combined.created_ids)
+            job.say(f"Round {round_no}: {len(part.created_ids)} space(s) created from "
+                    f"{len(chosen)} group(s); {len(combined.created_ids)} of {job.requested} so far.")
+        if "research" not in job.stages_done:
+            job.stages_done.append("research")
+        combined.rounds = max(1, rounds)
+        return combined
+
+    def _prior_seconds(self, job: GenerationJob) -> float:
+        """A first estimate of the whole run's duration (see `_ETA`)."""
+        workers = max(1, int((self.cfg.settings.get("generation") or {}).get("parallel_briefs", 4)))
+        finish = _ETA["finish_per_space"] * job.requested
+        if job.kind == "grid":
+            return _ETA["start"] + _ETA["grid_per_space"] * job.requested + finish
+        if job.kind == "brief":
+            waves = -(-len(job.briefs) // workers)
+            return (_ETA["start"] + (_ETA["brief_research"] if job.research else 0)
+                    + _ETA["brief"] * waves + finish)
+        needs = int(-(-CAPABILITY_OVERASK * job.requested // 1)) + 1
+        waves = -(-needs // workers)
+        return (_ETA["start"] + _ETA["plan"] + (_ETA["search"] if job.research else 0)
+                + _ETA["brief"] * waves + finish)
 
     def _describe(self, llm: LLMClient, ids: list[str]) -> dict[str, Any]:
         """Write the detailed description of each space whose description is
@@ -676,6 +966,10 @@ class GenerationService:
             # version on, so their description went stale. Only stale ones
             # are written; a current description costs nothing.
             ("describe", lambda: self._describe(llm, ids + job.updated_ids)),
+            # What delivering each space takes, joined to the offers that hold
+            # it. Only stale or untagged spaces cost a call.
+            ("capabilities", lambda: SpaceCapabilityTagger(self.cfg, self.db, llm)
+                .run(topic_ids=list(dict.fromkeys(ids + job.updated_ids)))),
         )
         for name, step in steps:
             if job.cancelled:
@@ -752,7 +1046,7 @@ class GenerationService:
         created = len(stats.created_ids)
         if created >= job.requested:
             return
-        if job.kind == "brief" and not stats.raw_candidates:
+        if job.kind in ("brief", "capability") and not stats.raw_candidates:
             which = "that description" if len(job.briefs) == 1 else "any of those descriptions"
             job.say(
                 f"Nothing was generated. Either the corpus carries no evidence close enough to "
@@ -773,6 +1067,9 @@ class GenerationService:
             reasons.append(f"{stats.failed_constraints} fell outside the requested scope")
         if stats.failed_portfolio:
             reasons.append(f"{stats.failed_portfolio} restated an offer already in the portfolio")
+        if stats.failed_adjacency:
+            reasons.append(f"{stats.failed_adjacency} were too far from anything in the portfolio "
+                           f"(below the capability run's adjacency floor)")
         if stats.failed_critic:
             reasons.append(f"{stats.failed_critic} were rejected by the critic")
         if stats.failed_evidence:

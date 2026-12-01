@@ -18,6 +18,7 @@ import hashlib
 import logging
 from typing import Any
 
+from . import geography
 from .competition import competition_for_topic, competition_from_row
 from .config import Config
 from .db import Database, unjs
@@ -299,16 +300,17 @@ class ReadModel:
             **_svp_fields(topic["statement"]),
             "personas": unjs(topic["personas"], []),
             "persona_labels": [self.cfg.personas.label(p) for p in unjs(topic["personas"], []) or []],
-            "geographies": unjs(topic["geographies"], []),
+            # EU and its member states are never listed together (geography.py).
+            "geographies": geography.normalise(unjs(topic["geographies"], [])),
             # Derived, not stored: the ISO codes above are the truth and a
             # cluster is a reading of them (Orange Business grouping).
             "market_clusters": self.cfg.market_clusters.clusters_for(
-                unjs(topic["geographies"], []) or []
+                geography.normalise(unjs(topic["geographies"], []))
             ),
             "market_cluster_labels": [
                 self.cfg.market_clusters.label(c)
                 for c in self.cfg.market_clusters.clusters_for(
-                    unjs(topic["geographies"], []) or []
+                    geography.normalise(unjs(topic["geographies"], []))
                 )
             ],
             # What it is ABOUT versus who should SEE it. A third of the corpus is
@@ -317,7 +319,7 @@ class ReadModel:
             # which is what this carries. Kept in the payload rather than hidden
             # so the filter's behaviour can be read off the data it filters.
             "market_cluster_reach": self.cfg.market_clusters.reach_for(
-                unjs(topic["geographies"], []) or []
+                geography.normalise(unjs(topic["geographies"], []))
             ),
             "state": topic["state"],
             "state_reason": topic["state_reason"],
@@ -370,6 +372,12 @@ class ReadModel:
 
             assembled["description"] = description_for_topic(self.db, topic_id)
             assembled["brief"] = brief_for_topic(self.db, topic_id)
+            from .capabilities import capabilities_for_topic
+            try:
+                assembled["capabilities"] = capabilities_for_topic(self.db, topic_id, topic["version"])
+            except Exception as exc:  # noqa: BLE001 — an overlay must not break the detail pane
+                log.warning("Capabilities unavailable for %s: %s", topic_id, exc)
+                assembled["capabilities"] = None
         else:
             if context:
                 assembled["signal_count"] = (context.get("signal_counts") or {}).get(topic_id, 0)
@@ -787,7 +795,9 @@ def _matches(topic: dict[str, Any], filters: dict[str, Any]) -> bool:
     if (personas := filters.get("persona")) and not (set(topic["personas"]) & set(personas)):
         return False
     if geographies := filters.get("geography"):
-        topic_geo = set(topic["geographies"])
+        # "EU" stands for each member state, so an EU-wide space still
+        # appears for a reader filtering on France.
+        topic_geo = geography.expand(topic["geographies"])
         # A topic with no geography is global, not excluded.
         if topic_geo and not (topic_geo & set(geographies)):
             return False

@@ -8,7 +8,7 @@ import { EvidenceTimeline } from './Charts'
 import { AssessmentWidget, ConvictionPanel, StageControl, type WorkflowMeta } from './Workflow'
 import { HelpButton } from './Help'
 import {
-  IconBoard, IconChat, IconClock, IconCube, IconDoc, IconFlame, IconGauge, IconLink, IconMoney, IconPeople, IconTarget, IconThumb, IconTrend, IconVenn, IconVoices,
+  IconBoard, IconChat, IconClock, IconCube, IconDoc, IconFlame, IconGauge, IconLink, IconMoney, IconPeople, IconPuzzle, IconTarget, IconThumb, IconTrend, IconVenn, IconVoices,
   SECTION_ICONS,
 } from './Icons'
 import { rtwColor } from './RadarChart'
@@ -17,6 +17,7 @@ import MarketSizePanel, { formatEur } from './MarketSize'
 import CompetitionPanel from './Competition'
 import DescriptionPanel from './Description'
 import SvpBadge from './SvpBadge'
+import CapabilitiesPanel from './Capabilities'
 
 /** §4.9 Topic detail — "one page, in the order the user's questions arrive":
  *   the opportunity statement;
@@ -99,12 +100,13 @@ function dedupeClaims(claims: { claim: string; signals: string[] }[]) {
 const ADMIN_SECTIONS = new Set(['market', 'competition', 'score', 'assets', 'action', 'workflow'])
 
 const SECTIONS: { id: string; label: string }[] = [
+  { id: 'description', label: 'Description' },
   { id: 'why-hot', label: 'Why now' },
   { id: 'market', label: 'Market' },
   { id: 'competition', label: 'Competition' },
   { id: 'questions', label: 'Ask & answer' },
-  { id: 'description', label: 'Description' },
   { id: 'value', label: 'Buyers' },
+  { id: 'capabilities', label: 'Capabilities' },
   { id: 'assets', label: 'Assets' },
   { id: 'score', label: 'Score' },
   { id: 'action', label: 'Next action' },
@@ -313,6 +315,23 @@ export default function TopicDetail({ topicId, meta, rank, workflowMeta, onChang
         </div>
       )}
 
+      {/* --- the generated long-form description (FR-14, FR-18) ---
+          First since the 2026-12-01 content review: it is what a reader opens
+          the space for, and everything below backs it up. */}
+      <div className="detail-section" id="section-description">
+        <h4><IconDoc />Detailed description{onHelp && <HelpButton topic="description" onOpen={onHelp} />}</h4>
+        <DescriptionPanel topicId={topic.id} description={topic.description}
+                          signals={topic.signals} onHelp={onHelp}
+                          onRegenerated={reload} />
+        {onOpenBrief && (
+          <button style={{ marginTop: 8, width: '100%' }} onClick={() => onOpenBrief(topic.id)}>
+            {topic.brief?.exists
+              ? (topic.brief.stale ? 'Open the PDF brief — out of date' : 'Open the PDF brief')
+              : 'Build the PDF brief'}
+          </button>
+        )}
+      </div>
+
       {/* --- why hot: every claim traceable to a signal (FR-14, AC-01) --- */}
       <div className="detail-section" id="section-why-hot">
         <h4><IconFlame />Why it is hot now{onHelp && <HelpButton topic="why_hot" onOpen={onHelp} />}</h4>
@@ -388,21 +407,6 @@ export default function TopicDetail({ topicId, meta, rank, workflowMeta, onChang
         </details>
       ) : null}
 
-      {/* --- the generated long-form description (FR-14, FR-18) --- */}
-      <div className="detail-section" id="section-description">
-        <h4><IconDoc />Detailed description{onHelp && <HelpButton topic="description" onOpen={onHelp} />}</h4>
-        <DescriptionPanel topicId={topic.id} description={topic.description}
-                          signals={topic.signals} onHelp={onHelp}
-                          onRegenerated={reload} />
-        {onOpenBrief && (
-          <button style={{ marginTop: 8, width: '100%' }} onClick={() => onOpenBrief(topic.id)}>
-            {topic.brief?.exists
-              ? (topic.brief.stale ? 'Open the PDF brief — out of date' : 'Open the PDF brief')
-              : 'Build the PDF brief'}
-          </button>
-        )}
-      </div>
-
       {/* --- where it delivers value and for whom --- */}
       <div className="detail-section" id="section-value">
         <h4><IconPeople />Where it delivers value, and for whom</h4>
@@ -433,6 +437,12 @@ export default function TopicDetail({ topicId, meta, rank, workflowMeta, onChang
             </span>
           </div>
         ))}
+      </div>
+
+      {/* --- what delivering it takes (radar.capabilities) --- */}
+      <div className="detail-section" id="section-capabilities">
+        <h4><IconPuzzle />Capabilities it requires</h4>
+        <CapabilitiesPanel topicId={topic.id} capabilities={topic.capabilities ?? null} />
       </div>
 
       {/* --- can we play / can we win (FR-15, FR-29, LK-08) --- */}

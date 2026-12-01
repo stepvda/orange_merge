@@ -566,7 +566,7 @@ def outreach_sequence(ctx: TopicContext, content: dict[str, Any]) -> Document:
 
     who = ctx.section_text("who_buys_and_why")
     if who:
-        doc.add(Heading("Why these land"), Para(who))
+        doc.add(Heading("An example customer story (fictional)"), Para(who))
 
     doc.add(*_sources(content), *_provenance(ctx, written=bool(emails)))
     return doc

@@ -8,6 +8,7 @@
 data/*
 !data/.gitkeep
 !data/portfolio.json
+!data/offer_capabilities.json
 *.sqlite3
 *.duckdb
 archive/

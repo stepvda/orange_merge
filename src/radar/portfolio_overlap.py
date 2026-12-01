@@ -102,13 +102,16 @@ class PortfolioOverlap:
         vectors = np.asarray(vectors, dtype=np.float32)
         return vectors / np.maximum(np.linalg.norm(vectors, axis=-1, keepdims=True), 1e-12)
 
-    def match(self, statement: str) -> OfferMatch | None:
-        """The offer this statement restates, or None."""
+    def closest(self, statement: str) -> OfferMatch | None:
+        """The most similar offer, however dissimilar. None only with no offers."""
         if not statement or not self.offers:
             return None
         sims = self.vectors @ self._normalise(self.embedder.encode([statement])[0])
         best = int(np.argmax(sims))
-        if float(sims[best]) < self.threshold:
-            return None
         offer = self.offers[best]
         return OfferMatch(str(offer.get("id", "")), offer["name"], float(sims[best]))
+
+    def match(self, statement: str) -> OfferMatch | None:
+        """The offer this statement restates, or None."""
+        hit = self.closest(statement)
+        return hit if hit is not None and hit.score >= self.threshold else None

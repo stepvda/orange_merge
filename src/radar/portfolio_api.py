@@ -37,8 +37,18 @@ def build_router(store: PortfolioStore | None = None) -> APIRouter:
         cascade into each other, and one fetch keeps every selection instant.
         """
         try:
-            return store.get()
+            data = store.get()
         except PortfolioUnavailable as exc:
             raise HTTPException(503, str(exc)) from exc
+        # Joined per request rather than baked into the cached payload: the
+        # offer mapping is rewritten by `radar capabilities map-offers` while the
+        # server runs, and the browser should see it without a restart.
+        try:
+            from .capabilities import attach_to_portfolio
+            return attach_to_portfolio(data)
+        except Exception as exc:  # noqa: BLE001 — capabilities are an overlay, never a blocker
+            import logging
+            logging.getLogger(__name__).warning("Capability overlay failed: %s", exc)
+            return data
 
     return router

@@ -192,6 +192,35 @@ def main(argv: list[str] | None = None) -> int:
     describe.add_argument("--force", action="store_true", help="Regenerate even if current")
     describe.add_argument("--provider", default=None)
 
+    caps = sub.add_parser("capabilities", help="Capability vocabulary: map offers, tag spaces, "
+                                                "capability-seeded search and generation")
+    caps_sub = caps.add_subparsers(dest="caps_action", required=True)
+    caps_sub.add_parser("check", help="Validate config/taxonomy/capabilities.yaml")
+    c_map = caps_sub.add_parser("map-offers", help="Map every portfolio offer to the capabilities it relies on")
+    c_map.add_argument("--force", action="store_true", help="Remap offers whose text has not changed")
+    c_map.add_argument("--offers", default=None, help="Comma-separated offer ids")
+    c_map.add_argument("--provider", default=None)
+    c_tag = caps_sub.add_parser("tag-spaces", help="Tag live spaces with the capabilities they require")
+    c_tag.add_argument("--force", action="store_true", help="Retag spaces whose tagging is current")
+    c_tag.add_argument("--topics", default=None, help="Comma-separated topic ids")
+    c_tag.add_argument("--limit", type=int, default=None)
+    c_tag.add_argument("--provider", default=None)
+    c_scout = caps_sub.add_parser("scout", help="Search market evidence by capability and list the evidence groups")
+    c_scout.add_argument("--capability", default=None,
+                         help="Comma-separated capability ids (default: all)")
+    c_scout.add_argument("--needs", type=int, default=8, help="Capabilities to search (in rotation)")
+    c_scout.add_argument("--no-search", action="store_true", help="Only propose the needs")
+    c_scout.add_argument("--provider", default=None)
+    c_gen = caps_sub.add_parser("generate", help="Generate spaces adjacent to the portfolio from capabilities")
+    c_gen.add_argument("--capability", default=None,
+                       help="Comma-separated capability ids (default: all)")
+    c_gen.add_argument("--count", type=int, default=5, help="Spaces to create (1-25)")
+    c_gen.add_argument("--no-search", action="store_true",
+                       help="Answer the needs from the corpus without searching first")
+    c_gen.add_argument("--provider", default=None)
+    c_rep = caps_sub.add_parser("report", help="Measure capability-seeded search and portfolio adjacency")
+    c_rep.add_argument("--json", action="store_true")
+
     rewrite = sub.add_parser("rewrite", help="Sharpen the titles of existing spaces and merge duplicates "
                                                 "(propose to an Excel for review, then apply)")
     rewrite.add_argument("action", choices=["propose", "apply"])
@@ -201,6 +230,18 @@ def main(argv: list[str] | None = None) -> int:
     rewrite.add_argument("--no-describe", action="store_true",
                          help="apply: do not write the descriptions afterwards")
     rewrite.add_argument("--provider", default=None)
+
+    scope = sub.add_parser("scope", help="Find live spaces whose buyer Orange Business does not sell to "
+                                         "(local government, hospitals, SMEs, single-country bodies)")
+    scope.add_argument("action", choices=["review", "apply"],
+                       help="review: list them; apply: move them to the 'rejected' state")
+    scope.add_argument("--no-model", action="store_true",
+                       help="Word rules only; skip the model judgement (catches no single-country buyers)")
+    scope.add_argument("--provider", default=None)
+
+    geos = sub.add_parser("tidy-geographies",
+                          help="Drop EU member states from spaces that also list EU")
+    geos.add_argument("--apply", action="store_true", help="Write the change (default: dry run)")
 
     brief = sub.add_parser("brief", help="Render the sales/presales PDF brief (FR-18)")
     brief.add_argument("topic_id", nargs="?", default=None)
@@ -508,6 +549,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(stats, indent=2))
         return 0
 
+    if args.command == "capabilities":
+        return _capabilities_command(args, cfg, db)
+
     if args.command == "rewrite":
         if getattr(args, "provider", None):
             import os
@@ -525,6 +569,41 @@ def main(argv: list[str] | None = None) -> int:
                               "by_status": counts, "merge_suggestions": len(result["merges"])}, indent=2))
             return 0
         print(json.dumps(rewriter.apply(Path(args.file), describe=not args.no_describe), indent=2))
+        return 0
+
+    if args.command == "scope":
+        if getattr(args, "provider", None):
+            import os
+            os.environ["RADAR_LLM_PROVIDER"] = args.provider
+        from .customer_scope import ScopeReview
+        llm = None if args.no_model else LLMClient(max_retries=cfg.settings["llm"]["max_retries"])
+        result = ScopeReview(cfg, db, llm).review(apply=args.action == "apply")
+        for r in result["results"]:
+            if not r["in_scope"]:
+                print(f"{r['id']}  [{r['category']}, {r['source']}]  {r['statement']}\n"
+                      f"        buyer: {r['buyer']} — {r['reason']}")
+        print(json.dumps({k: result[k] for k in ("considered", "out_of_scope", "applied")}, indent=2))
+        if args.action == "review" and result["out_of_scope"]:
+            print("Nothing changed. Run `radar scope apply` to move these to the 'rejected' state.")
+        return 0
+
+    if args.command == "tidy-geographies":
+        from . import geography
+        from .db import js, unjs
+        changed = []
+        for row in db.query("SELECT id, geographies FROM opportunity_spaces WHERE merged_into IS NULL"):
+            before = unjs(row["geographies"], []) or []
+            after = geography.normalise(before)
+            if after != before:
+                changed.append((row["id"], before, after))
+        for topic_id, before, after in changed:
+            print(f"{topic_id}: {before} -> {after}")
+        if args.apply and changed:
+            with db.cursor() as cur:
+                for topic_id, _, after in changed:
+                    cur.execute("UPDATE opportunity_spaces SET geographies = ? WHERE id = ?",
+                                (js(after), topic_id))
+        print(f"{len(changed)} space(s) {'updated' if args.apply else 'would change (dry run; add --apply)'}")
         return 0
 
     if args.command == "brief":
@@ -784,6 +863,103 @@ def _print_topic(topic: dict) -> None:
 
     print(f"\nPROVENANCE (DR-10): {topic['provenance']}")
 
+
+
+def _capabilities_command(args, cfg, db) -> int:
+    """`radar capabilities ...` (radar.capabilities, radar.capability_search)."""
+    from . import capability_search
+    from .capabilities import (OfferCapabilityMapper, SpaceCapabilityTagger, load_catalogue,
+                               load_offer_map)
+
+    if getattr(args, "provider", None):
+        os.environ["RADAR_LLM_PROVIDER"] = args.provider
+    catalogue = load_catalogue()
+    action = args.caps_action
+
+    def ids(text):
+        return [t.strip() for t in (text or "").split(",") if t.strip()]
+
+    if action == "check":
+        problems = catalogue.validate(cfg)
+        print(f"Capability catalogue {catalogue.version}: {len(catalogue.items)} capabilities "
+              f"in {len(catalogue.groups)} groups")
+        mapped = load_offer_map().get("offers") or {}
+        print(f"  offers mapped    {len(mapped):>3}")
+        for problem in problems:
+            print(f"  ERROR: {problem}")
+        return 1 if problems else 0
+
+    if action == "report":
+        data = capability_search.report(cfg, db)
+        print(capability_search.dump(data) if args.json else capability_search.format_report(data))
+        return 0
+
+    llm = LLMClient(max_retries=cfg.settings["llm"]["max_retries"])
+    if action == "map-offers":
+        from .portfolio import PortfolioStore
+        stats = OfferCapabilityMapper(llm, catalogue).run(
+            PortfolioStore().get(), force=args.force, offer_ids=ids(args.offers) or None,
+            progress=lambda m: print(m, file=sys.stderr))
+        print(json.dumps(stats, indent=2))
+        return 0 if not stats["failed"] else 1
+
+    if action == "tag-spaces":
+        conf = cfg.settings.get("capabilities") or {}
+        stats = SpaceCapabilityTagger(cfg, db, llm, catalogue).run(
+            topic_ids=ids(args.topics) or None, force=args.force, limit=args.limit,
+            max_workers=int(conf.get("max_parallel", 4)),
+            progress=lambda m: print(m, file=sys.stderr))
+        print(json.dumps(stats, indent=2))
+        return 0 if not stats["failed"] else 1
+
+    chosen = ids(args.capability)
+    unknown = [c for c in chosen if c not in catalogue]
+    if unknown:
+        print(f"Unknown capability id(s): {unknown}. Known: {[c.id for c in catalogue.items]}",
+              file=sys.stderr)
+        return 2
+
+    if action == "scout":
+        db.init_schema()
+        refresh_id = f"CS-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        embedder = None if args.no_search else Embedder()
+        selected = chosen or [c.id for c in catalogue.items]
+        batch = capability_search.search_rotation(db, selected, args.needs, catalogue)
+        units = capability_search.capability_terms(llm, batch, catalogue)
+        for unit in units:
+            print(f"- {catalogue.label(unit.capability)}: {'; '.join(unit.terms)}")
+        if not args.no_search and units:
+            for found in capability_search.scout_needs(cfg, db, llm, units, refresh_id,
+                                                       embedder=embedder, classify=True):
+                print(f"{found['need']['capability']}: stored {found['stored']} new item(s): "
+                      f"{found['by_source']}")
+        groups = capability_search.evidence_groups(cfg, db, embedder or Embedder(), selected)
+        print(f"\n{len(groups)} evidence group(s) not yet covered by the radar:")
+        for group in groups[:20]:
+            print(f"  {group.score:5.1f}  [{' + '.join(group.capabilities)}] {group.label} "
+                  f"({len(group.signal_ids)} signals, {group.publishers} publishers)")
+        return 0
+
+    if action == "generate":
+        import time
+        from .generation import GenerationService
+        service = GenerationService(cfg, db)
+        job = service.start_from_capabilities(chosen or None, args.count,
+                                              research=not args.no_search)
+        printed = 0
+        while job.status in ("queued", "running"):
+            time.sleep(2)
+            lines = job.log
+            for entry in lines[printed:]:
+                print(entry["message"])
+            printed = len(lines)
+        for entry in job.log[printed:]:
+            print(entry["message"])
+        print(json.dumps({"status": job.status, "created": job.created_ids,
+                          "updated": job.updated_ids, "error": job.error}, indent=2))
+        return 0 if job.status == "done" else 1
+
+    return 2
 
 if __name__ == "__main__":
     sys.exit(main())

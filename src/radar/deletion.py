@@ -68,6 +68,7 @@ DEPENDENTS: tuple[tuple[str, str, str], ...] = (
     ("market_sizes", "opportunity_id", "market-size estimates"),
     ("topic_descriptions", "opportunity_id", "written descriptions"),
     ("topic_competition", "opportunity_id", "competitive assessments"),
+    ("topic_capabilities", "opportunity_id", "capability mappings"),
     ("topic_competitor_analysis", "opportunity_id", "competitor comparisons"),
     ("topic_briefs", "opportunity_id", "sales briefs"),
     ("topic_collateral", "opportunity_id", "pre-sales collateral"),

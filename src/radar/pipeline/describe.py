@@ -54,6 +54,21 @@ MAX_LAYERS = 5
 MAX_NODES_PER_LAYER = 4
 MAX_FLOWS = 8
 
+#: The section that holds the fictional customer story (2026-12-01). Its key
+#: predates the story; see prompts.DESCRIPTION_SECTIONS.
+STORY_SECTION = "who_buys_and_why"
+STORY_PREFIX = "Fictional example:"
+
+SECTION_TITLES = {
+    "summary": "In one paragraph",
+    "what_is_changing": "What has changed",
+    "who_buys_and_why": "An example customer story (fictional)",
+    "what_orange_would_deliver": "What Orange would deliver",
+    "why_orange_can_win": "Why Orange can win",
+    "competitive_landscape": "Competitive landscape",
+    "risks_and_unknowns": "Risks and unknowns",
+}
+
 
 class DescriptionGenerator:
     def __init__(self, cfg: Config, db: Database, llm: LLMClient):
@@ -120,10 +135,14 @@ class DescriptionGenerator:
         return stats
 
     def _is_stale(self, topic_id: str, version: int) -> bool:
+        # A description written by an older prompt is stale too: a change to
+        # the sections (2026-12-01: the fictional story) must reach every space.
         row = self.db.query_one(
-            "SELECT topic_version FROM topic_descriptions WHERE opportunity_id = ?", (topic_id,)
+            "SELECT topic_version, prompt_version FROM topic_descriptions WHERE opportunity_id = ?",
+            (topic_id,)
         )
-        return row is None or row["topic_version"] != version
+        return (row is None or row["topic_version"] != version
+                or row["prompt_version"] != prompts.PROMPT_VERSION_DESCRIPTION)
 
     # ------------------------------------------------------------------
 
@@ -205,6 +224,10 @@ class DescriptionGenerator:
                     "reason": f"named entities that were never supplied: {', '.join(unverified[:4])}",
                 })
                 continue
+            if name == STORY_SECTION and "fictional" not in text[:80].lower():
+                # The story must read as invented from its first words, or a
+                # salesperson may repeat it as a real reference.
+                text = f"{STORY_PREFIX} {text}"
             out[name] = {"text": text, "signals": cited}
         return out, stripped
 
@@ -402,15 +425,7 @@ def description_for_topic(db: Database, topic_id: str) -> dict[str, Any] | None:
         "sections": {k: v for k, v in sections.items()
                      if k not in ("diagram", "qualifying_questions", "objection_handling")},
         "section_order": [s for s in prompts.DESCRIPTION_SECTIONS if s in sections],
-        "section_titles": {
-            "summary": "In one paragraph",
-            "what_is_changing": "What has changed",
-            "who_buys_and_why": "Who buys, and why now",
-            "what_orange_would_deliver": "What Orange would deliver",
-            "why_orange_can_win": "Why Orange can win",
-            "competitive_landscape": "Competitive landscape",
-            "risks_and_unknowns": "Risks and unknowns",
-        },
+        "section_titles": dict(SECTION_TITLES),
         "qualifying_questions": sections.get("qualifying_questions", []),
         "objection_handling": sections.get("objection_handling", []),
         "diagram": sections.get("diagram"),

@@ -30,6 +30,7 @@ from typing import Any, Callable
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 
+from .. import customer_scope, geography
 from ..config import Config
 from ..db import Database, js, unjs
 from ..embeddings import Embedder
@@ -299,6 +300,14 @@ class SynthesisStats:
     #: Candidates that restate an offer already in the portfolio catalogue
     #: (radar.portfolio_overlap). A space is meant to point at a gap.
     failed_portfolio: int = 0
+    #: Candidates too far from anything Orange sells, in a run that asked for
+    #: spaces ADJACENT to the portfolio (capability-seeded generation). The
+    #: other side of `failed_portfolio`: that one rejects a restatement, this
+    #: one rejects a stranger.
+    failed_adjacency: int = 0
+    #: Candidates whose buyer Orange Business does not sell to: local
+    #: government, hospitals, SMEs (radar.customer_scope, 2026-12-01).
+    failed_customer_scope: int = 0
     #: Well-formed candidates that landed on a taxonomy cell the radar already
     #: holds. Kept and merged (DR-03), but they create nothing, so a request for
     #: five new spaces is not answered by five of these.
@@ -332,7 +341,7 @@ class SynthesisStats:
     #: too and adding it would report a two-brief run as having gone round twice.
     _SUMMED = ("clusters_processed", "raw_candidates", "failed_vocabulary", "failed_specificity",
                "failed_evidence", "failed_critic", "merged_duplicates", "accepted",
-               "entailment_stripped", "failed_constraints", "failed_portfolio", "duplicate_of_existing",
+               "entailment_stripped", "failed_constraints", "failed_portfolio", "failed_adjacency", "failed_customer_scope", "duplicate_of_existing",
                "duplicate_retries", "sharpened", "merged_into_existing", "capped_by_technology")
 
     def absorb(self, other: "SynthesisStats") -> "SynthesisStats":
@@ -380,8 +389,14 @@ class Synthesiser:
 
     def __init__(self, cfg: Config, db: Database, llm: LLMClient, embedder: Embedder | None = None,
                  constraints: GenerationConstraints | None = None,
-                 portfolio_overlap: "PortfolioOverlap | None" = _FROM_SETTINGS):
+                 portfolio_overlap: "PortfolioOverlap | None" = _FROM_SETTINGS,
+                 adjacency_floor: float | None = None):
         self.cfg = cfg
+        #: When set, a candidate whose statement is less similar than this to
+        #: its closest offer is rejected as unrelated to the portfolio. Off for
+        #: ordinary runs; capability-seeded runs set it, because their whole
+        #: point is "near what Orange sells, but not what it sells".
+        self.adjacency_floor = adjacency_floor
         self.db = db
         self.llm = llm
         self.embedder = embedder or Embedder()
@@ -820,9 +835,33 @@ class Synthesiser:
         specificity, evidence binding, the critic, the entailment check, and the
         DR-03 identity rule on persistence.
         """
+        stats, survivors = self.prepare_brief(description, run_critic, run_entailment, progress,
+                                              cancelled, tick)
+        passes = max(1, int(self.cfg.settings["curation"].get("candidates_per_cluster", 1)))
+        self.commit_brief(survivors, refresh_id, stats)
+        if tick:
+            tick(SynthesisProgress(round=1, units_total=passes + 1, units_done=passes + 1,
+                                   unit_label="generation pass", created=tuple(stats.created_ids)))
+        return stats
+
+    def prepare_brief(self, description: str, run_critic: bool = True, run_entailment: bool = True,
+                      progress: "ProgressFn | None" = None, cancelled: "CancelFn | None" = None,
+                      tick: "TickFn | None" = None,
+                      payload: dict[str, Any] | None = None,
+                      cluster_path: bool = False) -> tuple[SynthesisStats, list[Candidate]]:
+        """Everything for one brief that does NOT write: retrieval, generation,
+        sharpening, validation, the critic and the entailment check.
+
+        Safe to run for several briefs at once (each has its own stats and
+        candidates; shared counters are locked). `commit_brief` must then be
+        called on ONE thread, because it resolves the DR-03 identity rule with a
+        read followed by a write.
+        """
         stats = SynthesisStats()
         brief = " ".join(description.split())
-        payload = self.brief_payload(brief)
+        # A caller that already holds the evidence (a capability run's evidence
+        # group) passes it; otherwise the brief retrieves its own.
+        payload = payload if payload is not None else self.brief_payload(brief)
         passes = max(1, int(self.cfg.settings["curation"].get("candidates_per_cluster", 1)))
         if tick:
             tick(SynthesisProgress(round=1, units_total=passes + 1, units_done=1,
@@ -834,13 +873,19 @@ class Synthesiser:
                     "evidence for it. Nothing was generated — a claim with nothing behind it is "
                     "exactly what this pipeline exists not to produce."
                 )
-            return stats
+            return stats, []
         if progress:
             best = payload["similarities"][0]
             progress(f"{len(payload['signals'])} signal(s) retrieved as evidence for the brief "
                      f"(closest {best:.2f} cosine, floor {self.brief_floor:.2f}).")
 
-        candidates = self._generate(payload, target_cells=[], brief=brief)
+        # `cluster_path`: generate as for a theme cluster — lensed passes, several
+        # candidates each, no brief block. A capability run's evidence group
+        # takes this path: under the brief path 7 of 12 groups produced nothing
+        # (the brief block allows one candidate and invites an empty answer),
+        # under the cluster path 12 of 12 produced 83 (2026-12-01).
+        candidates = self._generate(payload, target_cells=[],
+                                    brief=None if cluster_path else brief)
         stats.raw_candidates = len(candidates)
         stats.clusters_processed = 1
         if tick:
@@ -850,7 +895,7 @@ class Synthesiser:
             progress(f"{len(candidates)} candidate(s) produced from the retrieved evidence.")
 
         valid_ids = {sig["id"] for sig in payload["signals"]}
-        survivors: list[Candidate] = []
+        approved: list[Candidate] = []
         for candidate in candidates:
             if cancelled and cancelled():
                 break
@@ -858,8 +903,19 @@ class Synthesiser:
                 continue
             if not self._validate(candidate, valid_ids, stats):
                 continue
-            if run_critic and not self._criticise(candidate, payload, survivors, stats):
+            if run_critic and not self._criticise(candidate, payload, approved, stats):
                 continue
+            approved.append(candidate)
+
+        # One space, not several: the request was for one. Ranked by the
+        # critic's score, then by how many cited claims it carries; the
+        # entailment check (one call per claim) then runs down that order and
+        # stops at the first candidate that keeps a claim, rather than paying
+        # for every approved candidate only to keep one.
+        approved.sort(key=lambda c: ((c.critic_score or 0), len(c.why_hot)), reverse=True)
+        for candidate in approved:
+            if cancelled and cancelled():
+                break
             if run_entailment:
                 self._entailment_check(candidate, payload, stats)
                 if not candidate.why_hot:
@@ -867,19 +923,15 @@ class Synthesiser:
                     stats.rejections.append({"statement": candidate.statement,
                                              "reason": "all claims failed entailment"})
                     continue
-            survivors.append(candidate)
+            return stats, [candidate]
+        return stats, []
 
-        # One space, not several: the request was for one. The survivors are
-        # ranked by the critic's own score, so what persists is the best reading
-        # of the brief the evidence supports rather than the first one produced.
-        survivors.sort(key=lambda c: (c.critic_score or 0), reverse=True)
-        chosen = self._against_radar(survivors[:1], stats)
+    def commit_brief(self, survivors: list[Candidate], refresh_id: str, stats: SynthesisStats) -> None:
+        """Match the brief's best candidate against the radar and persist it.
+        Serial: call from one thread only (see `prepare_brief`)."""
+        chosen = self._against_radar(survivors, stats)
         self._persist(chosen, refresh_id, stats)
         stats.accepted = len(chosen)
-        if tick:
-            tick(SynthesisProgress(round=1, units_total=passes + 1, units_done=passes + 1,
-                                   unit_label="generation pass", created=tuple(stats.created_ids)))
-        return stats
 
     @property
     def brief_floor(self) -> float:
@@ -1266,7 +1318,7 @@ class Synthesiser:
                         statement=str(entry.get("statement", "")).strip(),
                         domains=[str(d) for d in entry.get("domains") or []],
                         personas=[str(p) for p in entry.get("personas") or []],
-                        geographies=[str(g).upper() for g in entry.get("geographies") or []],
+                        geographies=geography.normalise(entry.get("geographies") or []),
                         why_hot=[c for c in entry.get("why_hot") or [] if isinstance(c, dict)],
                         why_specific=str(entry.get("why_specific", "")).strip(),
                         buyer=str(entry.get("buyer") or "").strip(),
@@ -1408,6 +1460,12 @@ class Synthesiser:
             stats.failed_specificity += 1
             stats.rejections.append({"statement": statement, "reason": "banned generic statement"})
             return False
+        # Who Orange Business sells to. Before the portfolio check and the
+        # critic: no rewording turns a town council into a multinational.
+        if (scope := customer_scope.rule_verdict(self.cfg, candidate.buyer, statement)) is not None:
+            stats.failed_customer_scope += 1
+            stats.rejections.append({"statement": statement, "reason": f"out of customer scope: {scope.reason}"})
+            return False
         if echo := example_echo(statement, candidate.why_now or ""):
             stats.failed_specificity += 1
             stats.rejections.append({"statement": statement, "reason": echo})
@@ -1421,6 +1479,16 @@ class Synthesiser:
                 stats.failed_portfolio += 1
                 stats.rejections.append({"statement": statement, "reason": hit.reason()})
                 return False
+            if self.adjacency_floor is not None:
+                closest = self.portfolio_overlap.closest(statement)
+                if closest is not None and closest.score < self.adjacency_floor:
+                    stats.failed_adjacency += 1
+                    stats.rejections.append({
+                        "statement": statement,
+                        "reason": (f"too far from the portfolio: closest offer {closest.offer_name!r} "
+                                   f"at {closest.score:.2f}, below the adjacency floor "
+                                   f"{self.adjacency_floor:.2f}")})
+                    return False
 
         # 1. Evidence binding. Every claim must cite ids that exist IN THIS
         # CLUSTER. Uncited claims are stripped, not rewritten.
@@ -1653,7 +1721,7 @@ class Synthesiser:
             # Same triple = same topic. Merge evidence, keep the better statement.
             stats.merged_duplicates += 1
             existing.why_hot = _merge_claims(existing.why_hot, candidate.why_hot)
-            existing.geographies = sorted(set(existing.geographies) | set(candidate.geographies))
+            existing.geographies = geography.normalise(sorted(set(existing.geographies) | set(candidate.geographies)))
             existing.personas = sorted(set(existing.personas) | set(candidate.personas))
             if (candidate.critic_score or 0) > (existing.critic_score or 0):
                 existing.statement = candidate.statement
@@ -1825,7 +1893,7 @@ class Synthesiser:
                                    ?,?,?,?,?)""",
                         (topic_id, candidate.vertical, candidate.use_case, candidate.technology,
                          candidate.statement, js(candidate.domains), js(candidate.personas),
-                         js(candidate.geographies), today, js(candidate.why_hot), candidate.critic_score,
+                         js(geography.normalise(candidate.geographies)), today, js(candidate.why_hot), candidate.critic_score,
                          candidate.critic_notes, today, today, self.cfg.pipeline_version,
                          prompts.PROMPT_VERSION_SYNTHESIS, self.llm.strong_model,
                          candidate.buyer or None, candidate.why_now or None, candidate.outcome or None,

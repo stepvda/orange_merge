@@ -155,8 +155,10 @@ from radar.pipeline.synthesis import example_echo  # noqa: E402
     # Both seen from qwen-fast on 2026-11-26, each scored 5/5 by its critic.
     ("Retail banks detecting branch WAN attacks with SD-WAN telemetry fed into a SOC",
      "DORA ICT-risk rules apply from January 2025"),
-    ("Ministries answering citizen queries from policy documents using sovereign RAG enclaves",
-     "SecNumCloud now required for sensitive public data"),
+    # The pharmaceutical example replaced the French-ministries one on
+    # 2026-12-01 (customer scope); a rewording of it must still be caught.
+    ("Pharma groups analysing confidential clinical trial data with AI in a certified sovereign cloud",
+     "NIS2 brings medicine makers under EU cyber-security rules"),
 ])
 def test_a_reworded_example_is_caught(statement, why_now):
     assert example_echo(statement, why_now)

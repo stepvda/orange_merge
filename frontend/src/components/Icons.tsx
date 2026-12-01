@@ -102,6 +102,11 @@ export const IconCube = svg(<>
   <path d="m12 2.8 8 4.3v9.8l-8 4.3-8-4.3V7.1z" /><path d="m4 7.1 8 4.3 8-4.3M12 11.4V21" />
 </>)
 
+/** Capabilities — pieces that fit together to deliver the space. */
+export const IconPuzzle = svg(<>
+  <path d="M5 8h3.2a2 2 0 1 1 3.6 0H15v3.2a2 2 0 1 1 0 3.6V18h-3.2a2 2 0 1 0-3.6 0H5v-3.2a2 2 0 1 0 0-3.6z" />
+</>)
+
 /** Score breakdown — a measured quantity with a needle, not a trend. */
 export const IconGauge = svg(<>
   <path d="M4 17.5a8.5 8.5 0 1 1 16 0" /><path d="m12 17.5 4-5" /><circle cx="12" cy="17.5" r="1.1" />
@@ -150,6 +155,7 @@ export const SECTION_ICONS: Record<string, (props: IconProps) => JSX.Element> = 
   questions: IconChat,
   description: IconDoc,
   value: IconPeople,
+  capabilities: IconPuzzle,
   assets: IconCube,
   score: IconGauge,
   horizon: IconClock,

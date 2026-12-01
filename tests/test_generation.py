@@ -423,7 +423,9 @@ def test_a_brief_run_is_marked_as_one(cfg, db):
     assert payload["kind"] == "brief"
     assert payload["brief"].startswith("Private 5G")
     assert payload["requested"] == 1
-    assert payload["unit_label"] == "generation pass"
+    # Briefs are answered in parallel (generation.parallel_briefs), so progress
+    # counts briefs answered rather than passes inside one brief.
+    assert payload["unit_label"] == "brief"
 
 
 def test_the_brief_reaches_the_prompt_as_a_request_not_as_a_fact(cfg, db):
@@ -677,7 +679,7 @@ def test_research_does_not_count_toward_the_finishing_stages(cfg, db):
     job = GenerationJob(id="G-r2", requested=1, constraints=GenerationConstraints(),
                         kind="brief", briefs=["x" * 60], research=True)
     job.stages_done = ["research", "synthesise", "enrich", "link", "score",
-                       "actions", "size", "competition", "describe"]
+                       "actions", "size", "competition", "describe", "capabilities"]
     assert job.progress == 1.0
 
 
@@ -718,7 +720,7 @@ def test_the_finishing_stages_take_the_bar_the_rest_of_the_way(cfg, db):
     after_synthesis = job.progress
     job.stages_done.extend(["enrich", "link", "score"])
     assert after_synthesis < job.progress < 1.0
-    job.stages_done.extend(["actions", "size", "competition", "describe"])
+    job.stages_done.extend(["actions", "size", "competition", "describe", "capabilities"])
     assert job.progress == pytest.approx(1.0)
 
 

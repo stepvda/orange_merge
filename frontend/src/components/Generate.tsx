@@ -10,6 +10,7 @@ import type {
 import { EMPTY_CONSTRAINTS, constraintCount } from '../types'
 import SvpBadge from './SvpBadge'
 import PromptPreview from './PromptPreview'
+import CapabilityGenerate from './CapabilityGenerate'
 
 /** Ask the radar for more opportunity spaces (FR-06, §4.4).
  *
@@ -181,6 +182,31 @@ function CreatedSpace({ topic, onOpen }: { topic: Topic; onOpen: () => void }) {
 }
 
 /** Progress and outcome for one run. */
+/** "About 6 min left · done around 11:42", or the elapsed time once finished.
+ *  The server blends a prior from the request's size into the run's observed
+ *  pace, so the figure is rough at the start and firms up as the run goes. */
+function Eta({ job, running }: { job: GenerationJob; running: boolean }) {
+  const fmt = (seconds: number) => {
+    if (seconds < 60) return `${Math.max(1, Math.round(seconds / 5) * 5)} s`
+    const minutes = Math.round(seconds / 60)
+    return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+  }
+  if (running && job.eta_seconds != null) {
+    const finish = new Date(Date.now() + job.eta_seconds * 1000)
+      .toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    return (
+      <div className="gen-eta" aria-live="polite">
+        About {fmt(job.eta_seconds)} left · done around {finish}
+        {job.elapsed_seconds ? <span className="gen-quiet"> · running for {fmt(job.elapsed_seconds)}</span> : null}
+      </div>
+    )
+  }
+  if (!running && job.elapsed_seconds) {
+    return <div className="gen-eta">Took {fmt(job.elapsed_seconds)}</div>
+  }
+  return null
+}
+
 function RunReport({ job, onCancel, onOpenTopic }: {
   job: GenerationJob
   onCancel: () => void
@@ -208,7 +234,8 @@ function RunReport({ job, onCancel, onOpenTopic }: {
             : job.status === 'cancelled' ? 'Cancelled' : 'Failed'}
         </span>
         <span className="gen-run-id">
-          {job.kind === 'brief' ? 'from a written brief' : 'grid'} · {job.id}
+          {job.kind === 'brief' ? 'from a written brief'
+            : job.kind === 'capability' ? 'from portfolio capabilities' : 'grid'} · {job.id}
         </span>
         <span className="spacer" />
         {running && <button onClick={onCancel}>Stop</button>}
@@ -222,17 +249,23 @@ function RunReport({ job, onCancel, onOpenTopic }: {
         <div className="gen-progress-line">
           <b>{job.created}</b>
           <span> of {job.requested} space{job.requested === 1 ? '' : 's'} created</span>
-          {running && job.units_total > 0 && (
+          {running && job.kind === 'capability' && job.stage === 'research' && (job.research_total ?? 0) > 0 && (
             <span className="gen-quiet">
-              {job.kind === 'grid' ? ` · round ${job.round}, ` : ' · '}
+              {` · round ${job.round || 1}, ${job.research_done} of ${job.research_total} searches`}
+            </span>
+          )}
+          {running && job.units_total > 0 && !(job.kind === 'capability' && job.stage === 'research') && (
+            <span className="gen-quiet">
+              {job.kind === 'grid' || job.kind === 'capability' ? ` · round ${job.round || 1}, ` : ' · '}
               {job.units_done} of {job.units_total} {job.unit_label}
               {job.units_total === 1 ? '' : 's'}
-              {job.kind === 'grid' ? ' read' : ''}
+              {job.kind === 'grid' ? ' read' : job.kind === 'capability' ? ' answered' : ''}
             </span>
           )}
           <span className="spacer" />
           <span className="gen-progress-pct">{pct}%</span>
         </div>
+        <Eta job={job} running={running} />
         <div className="gen-progress-track"
              role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}
              aria-label={`Generation progress: ${job.created} of ${job.requested} spaces created`}>
@@ -251,6 +284,23 @@ function RunReport({ job, onCancel, onOpenTopic }: {
       </ol>
 
       {job.error && <p className="gen-error">{job.error}</p>}
+
+      {job.kind === 'capability' && (job.needs?.length ?? 0) > 0 && (
+        <details className="gen-needs" open={running}>
+          <summary>{job.needs!.length} evidence group{job.needs!.length === 1 ? '' : 's'} generated from</summary>
+          <ol className="capgen-needs">
+            {job.needs!.map((n, i) => (
+              <li key={i}>
+                <b>{n.label ?? n.need}</b>
+                {n.signals != null && <> — {n.signals} signals from {n.publishers} publishers</>}
+                <div className="capgen-meta">
+                  capabilities: {(n.capabilities?.length ? n.capabilities : [n.capability]).map((c) => c.replace(/_/g, ' ')).join(' + ')}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
 
       {!running && (
         <div className="gen-outcome">
@@ -374,7 +424,7 @@ export default function GenerateScreen({ meta, onClose, onOpenTopic, onGenerated
   const [starting, setStarting] = useState(false)
   /** Which way in. Tabs rather than a stacked form: they are different
    *  questions, and the second used to live below the fold of the first. */
-  const [mode, setMode] = useState<'grid' | 'chat'>('grid')
+  const [mode, setMode] = useState<'grid' | 'chat' | 'capabilities'>('grid')
   const notified = useRef<string | null>(null)
 
   const active = job?.status === 'queued' || job?.status === 'running'
@@ -574,6 +624,17 @@ export default function GenerateScreen({ meta, onClose, onOpenTopic, onGenerated
           Describe a space
           <span className="gen-tab-sub">talk it through with the corpus in front of you</span>
         </button>
+        <button
+          role="tab"
+          id="gen-tab-capabilities"
+          aria-selected={mode === 'capabilities'}
+          aria-controls="gen-panel-capabilities"
+          className={`gen-tab${mode === 'capabilities' ? ' is-on' : ''}`}
+          onClick={() => setMode('capabilities')}
+        >
+          From capabilities
+          <span className="gen-tab-sub">next to the portfolio, not in it</span>
+        </button>
       </div>
 
       {/* One body in both modes, so the run report and "already in the radar"
@@ -606,6 +667,22 @@ export default function GenerateScreen({ meta, onClose, onOpenTopic, onGenerated
               onOpenTopic={onOpenTopic}
             />
           </section>
+        )}
+
+        {mode === 'capabilities' && (
+          <CapabilityGenerate
+            active={active}
+            starting={starting}
+            blocked={blocked}
+            onStart={(capabilities, count, research) => {
+              setStarting(true)
+              setError(null)
+              api.startGenerationFromCapabilities(capabilities, count, research)
+                .then((started) => { setJob(started); notified.current = null })
+                .catch((e) => setError(String(e).replace(/^Error:\s*/, '')))
+                .finally(() => setStarting(false))
+            }}
+          />
         )}
 
         {mode === 'grid' && (
@@ -739,7 +816,10 @@ export default function GenerateScreen({ meta, onClose, onOpenTopic, onGenerated
             </span>
           </div>
           <p className="gen-note">
-            {mode === 'chat'
+            {mode === 'capabilities'
+              ? 'Every live space. A need that lands on a taxonomy triple one of these holds '
+                + 'refreshes it rather than creating a new space. '
+              : mode === 'chat'
               ? 'Every live space. The assistant checks this list as you talk and will name the '
                 + 'space by id if the conversation converges on a taxonomy triple one of them '
                 + 'already holds.'

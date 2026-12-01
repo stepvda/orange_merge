@@ -294,6 +294,7 @@ export const HELP: Record<string, HelpEntry> = {
       'The factual sections must cite signal ids attached to this topic. A section that cannot is **removed, not rewritten**, and what was removed is listed at the bottom rather than quietly omitted.',
       'A generated sentence containing a market size, percentage or monetary value is discarded on sight: the figures in this product come from the sizing engine, and a model sentence that contradicts them is worse than a missing one.',
       'Naming an organisation that was not supplied — a prospect, a partner, a competitor — also removes the section. Repeating an invented account name in a customer meeting is the failure mode this rule exists for.',
+      'The **example customer story is fictional**. It always follows one shape — a typical customer has a problem, Orange offers a solution, it ends well — to show how the opportunity plays out. The customer is never named, and the story is not a reference.',
       'If the topic has changed since the text was written, the panel says so. A description of evidence the topic no longer rests on is worse than none.',
     ],
   },

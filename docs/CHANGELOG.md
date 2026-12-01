@@ -6,6 +6,288 @@ features that exposed them.
 
 ---
 
+## Content review: customer scope, plain titles, fictional story, EU geographies
+
+**Changed (2026-12-01).** Five findings from a review of the spaces' content.
+
+* **Customer scope.** Orange Business does not sell to small, single-country
+  or local-government organisations. `radar.customer_scope` states the rule in
+  the shared Orange context block (generator, description, rewrite), adds test
+  J to the critic (out of scope scores 1), and rejects new candidates whose
+  buyer or title matches the word rules in `curation.customer_scope`
+  (municipalities, hospitals, SMEs …) before the critic is called. The worked
+  examples now all name multinational buyers; "French ministries" is gone.
+  `radar scope review` lists live spaces that are out of scope (word rules,
+  then a model judgement that also recognises single-country buyers);
+  `radar scope apply` moves them to `rejected` with the reason. Nothing is
+  deleted, and `rejected` is sticky. The word rules alone find 25 of the 97
+  live spaces.
+* **Plain-language titles.** Title rules and the critic (test K) ask for words a
+  non-specialist manager understands. A new deterministic lint rejects acronyms
+  and protocol codes that are not in `specificity.plain_acronyms` ("ML-KEM",
+  "MCPTT", "RWZIs"). The "In one paragraph" summary asks for the same. Existing
+  titles: `radar rewrite propose` (prompt rewrite-v3) now also simplifies them.
+* **Description first.** The detailed description is the first section of the
+  side pane and the full-screen view, and first in the jump bar.
+* **"Who buys and why now" → a fictional customer story.** Always "customer X
+  has problem Y, Orange offers Z", ending well, opening with "Fictional
+  example:" (added by the validator if the model leaves it out), the customer
+  never named. Section key unchanged (`who_buys_and_why`) so the brief and
+  presales still find it. Prompt describe-v2; a description written by an older
+  prompt now counts as stale, so the next `radar describe` rewrites them all.
+* **EU or member states, never both.** `radar.geography.normalise` drops EU
+  member states when EU is listed (non-EU countries stay); applied on write and
+  read. The geography filter expands EU to its member states, so an EU space
+  still appears under France. `radar tidy-geographies --apply` cleans the 11
+  stored spaces affected. Side effect: a space that was EU + FR is now
+  attributed to no single market cluster, and sizing reads it as EU-wide.
+
+## Critic pass mark recalibrated for gpt-5.4; capability groups on the cluster path
+
+**Changed (2026-12-01).** An investigation of why evidence-led runs created
+almost nothing found the critic, not synthesis, was the wall — and for the
+whole radar, not only capability runs. All experiments ran on a copy of the
+database; harness and results were kept outside the repository.
+
+* **The pass mark was set for another model.** `critic_min_score: 4` dates
+  from when the critic ran on deepseek-chat. Only 13 of the 97 live spaces ever
+  reached it, all from the DeepSeek era; the other 84 came from the
+  title-rewrite tool on openai/gpt-5.4 (which does not gate on the critic) and
+  hold an average stored score of 2.0. The API key serves only gpt-5.4.
+* **On gpt-5.4 the critic still ranks, one notch lower.** Six deliberately
+  generic controls ("Organisations adopting AI to improve operational
+  efficiency") scored 1; 17 of 20 live spaces scored 2 (3 scored 1); 81 of 83
+  evidence-led candidates scored 2. It never answered "revise" in ~150
+  verdicts, so the revise-and-rejudge path never ran.
+* **What did not help:** a recalibrated critic prompt (hard gates kept, sector
+  swap clarified, score computed from per-test verdicts) still failed all 20
+  live spaces; buyer segments extracted from the evidence raised brief-path
+  candidates from 4 to 11 but all scored 2; a repair step (critic issues back
+  to the generator, re-judged once) found 35 of 41 candidates unfixable from
+  their evidence and the 6 repaired still scored 2.
+* **Decision:** `critic_min_score: 2`. A 1 (generic) is still rejected; the
+  deterministic defences are unchanged. Restore 4 if the critic returns to
+  deepseek-chat.
+* **Capability groups use the cluster path** (`prepare_brief(...,
+  cluster_path=True)`): lensed passes, several candidates each, no brief block.
+  Brief path on 12 groups: 7 empty, 12 candidates; cluster path: 0 empty, 83.
+  One space per group is kept: approved candidates are ranked by critic score,
+  then cited claims, and entailment runs down that order until one holds
+  (rather than on every approved candidate).
+* Also found: 12 of 20 live spaces carry a why-now the evidence does not
+  contain (e.g. a "NetSoft 2026" demo) — mostly titles from the rewrite tool,
+  which bypasses the critic.
+* **Test run** (3 asked, isolated copy): round 1 created 6 spaces from 6
+  groups (43 candidates; 8 below the adjacency floor, 6 scored 1, 1 failed
+  entailment). Quality is mixed: e.g. *National rail infrastructure managers
+  forecasting passenger demand and crowding with a cloud data platform* (why-now:
+  a Network Rail tender) beside spaces whose why-now is a research preprint.
+* Fixed from that run: a round could create more than asked (its groups are
+  generated in parallel); `_run_briefs(limit=…)` now stops writing at the
+  number still missing and cancels briefs not yet started. And a model call
+  hung for eight minutes on the proxy: `LLMClient` now sets a 180 s request
+  timeout (`RADAR_LLM_TIMEOUT`; the SDK default was 600 s), so a hang falls
+  into the retry loop.
+
+---
+
+## Capability generation, evidence first
+
+**Changed (2026-12-01).** Capability runs no longer plan buyer needs and then
+look for evidence on them: across three test runs, 28 planned needs gave 0
+spaces, because a need specific enough to pass the critic was more specific
+than anything the sources returned, and the model rightly declined to build
+on it. Each round now:
+
+1. **Searches by capability.** The next selected capabilities in rotation
+   (non-generic, held by an offer, least recently searched; at least
+   `capabilities.search_per_round`, 8) get model-written market search terms
+   (`capability_search.capability_terms`, one call) and run through the
+   capability search sources. Items are tagged with their capability.
+2. **Groups.** All capability-searched evidence for the selection — this
+   run's and earlier runs' — is clustered with the theme stage's own algorithm
+   and thresholds (`capability_search.evidence_groups`). A group needs three
+   signals from two publishers; it is skipped when most of its evidence
+   already backs live spaces, or when its themes and lead titles already look
+   like an offer (`group_offer_threshold`, 0.65) or a live space
+   (`group_space_threshold`, 0.70).
+3. **Generates from the strongest groups**, ~1.5× as many as spaces still
+   missing, in parallel. The group's evidence is the payload
+   (`Synthesiser.prepare_brief(payload=…)`) under a broad steer: a space for the
+   buyer and need the evidence shows, delivered with the group's capabilities,
+   with the critic's tests spelled out (budget-holding buyer, technology
+   narrower than the capability, why-now from a dated event).
+
+**Groups carry dated events.** Capability evidence was 81% research
+(technology-maturity items; Crossref alone 2,393), so the critic kept
+rejecting a trend offered as a why-now. Each group's payload now ends with up
+to six of the corpus's nearest buying signals, regulations, market moves and
+proof points (similarity ≥ 0.45), and groups with events rank higher.
+Crossref left the capability search; OpenAlex and arXiv take one term each.
+Spelling the critic's tests out in the steer was tried and reverted: the model
+returned empty lists instead.
+
+Test runs, 3 spaces asked, isolated copy of the database:
+
+| Design | Raw candidates | Created |
+|---|---|---|
+| Needs first (3 runs) | 0–7 per run | 0 |
+| Evidence first, groups of research only | 29 (20 critic, 9 offer) | 0 |
+| + steer with critic tests | 3 | 0 |
+| + dated events in each group | 24 (20 critic, 3 offer) | **1** |
+
+The space: *Dutch public health services monitoring vaccine fridges with
+cloud-connected temperature sensors under the RIVM medicine-fridge guideline*,
+why-now "RIVM medicine-fridge guideline cited in GGD Brabant-Zuidoost tender",
+five required capabilities all held by offers.
+
+`radar capabilities scout` now searches the next capabilities in rotation and
+lists the evidence groups. The refresh stage searches only. TED is not used
+by capability search any more (it needs a use case to pick CPV codes).
+
+---
+
+## Capability generator redesign, parallel synthesis, ETA
+
+**Changed (2026-12-01).**
+
+* **From capabilities** now asks for a number of spaces, not needs per
+  capability. Every capability is selected by default (with *Select all*,
+  *Clear*, a per-group toggle and *Only what the radar barely covers*). One
+  planning call — split into concurrent calls of at most ten needs, each with
+  its own share of the capabilities — plans ~1.5× as many needs as spaces
+  still missing; each need combines 1–3 selected capabilities, at least one
+  not `generic`. Unknown ids, generic-only needs, repeated vertical × use case
+  and branded terms are dropped. If curation leaves the run short it plans
+  again, telling the model what it already tried (`capabilities.max_rounds`,
+  default 3). The per-capability mode is gone, from the API and the CLI
+  (`radar capabilities generate --count N [--capability a,b]`).
+* **Parallel synthesis.** `Synthesiser.run_from_brief` is split into
+  `prepare_brief` (retrieval, passes, critic, entailment — safe to run
+  concurrently) and `commit_brief` (match against the radar, persist — one
+  thread only, because DR-03 is a read then a write). Brief runs and
+  capability runs prepare `generation.parallel_briefs` (4) briefs at once and
+  commit each on the run's own thread as it finishes.
+* **Faster search.** All (need, source) searches of a round run in one pool
+  (`capabilities.scout.max_parallel`, 8) over one shared HTTP session, so pacing
+  holds and an open circuit breaker stays open for the rest of the run;
+  classification and embedding run once. GDELT and Semantic Scholar are out of
+  the capability search (rate-limited on every need, ~4 of 6 minutes a need).
+* **ETA on every generation run** (grid, written brief, capabilities): "About
+  N min left · done around HH:MM", then "Took N min". A prior from the size of
+  the request, blended into the observed pace as progress accumulates. The
+  progress bar no longer moves backwards (a second capability round restarts
+  its searches), and capability runs count searches done, then briefs answered.
+* **Test run** (3 spaces, all 48 capabilities, isolated copy of the database):
+  three rounds, 16 needs, 150 searches, 17 minutes, **0 spaces**. 12 of 15
+  briefs got an empty candidate list from the model (the retrieved evidence
+  did not support the need); of 7 candidates, 4 failed the critic and 3 fell
+  below the adjacency floor. Search per round took ~4 minutes, its tail set by
+  EPO hitting the 180 s deadline, so EPO is out of the capability search; the
+  market-action feed is down to one term per need after it and Google News
+  together tripped news.google.com's rate limit.
+* Fixed while here: an unknown `/api/...` path returned the app shell with a
+  200, which browsers cached; after a server upgrade the cached shell kept
+  answering a route that now existed. It now returns a JSON 404, the shell is
+  served `no-cache`, and API reads are fetched with `cache: no-store`.
+
+---
+
+## Capabilities: offers, spaces, and generation next to the portfolio
+
+**Added (2026-11-30).** A closed capability vocabulary,
+`config/taxonomy/capabilities.yaml` (48 capabilities in 7 groups, each linked
+to the technology taxonomy), applied to both sides of the radar:
+
+* **Offers → capabilities.** `radar capabilities map-offers` reads each offer's
+  Expresso record (name, headline, introduction, technical characteristics,
+  prerequisites) and picks 1–6 capabilities, each core or supporting, with a
+  short reason. Written to `data/offer_capabilities.json` (now committed, like
+  `data/portfolio.json`); incremental on a hash of the offer text and the
+  vocabulary version. All 344 offers mapped, none failed, no invented ids.
+  The portfolio browser lists them under the selected offer.
+* **Spaces → capabilities.** New table `topic_capabilities`, written by a new
+  `capabilities` refresh stage (after `describe`), by every generation run, by
+  `radar capabilities tag-spaces`, and by a Remap button. 3–7 capabilities per
+  space, core or supporting, with a reason. Joined at read time to the offers
+  that rely on each capability, so remapping offers never requires retagging
+  spaces. New detail section **Capabilities it requires**: per capability "In
+  portfolio" (an offer is built on it), "Partly" (an offer touches it) or
+  "Gap", the offers that hold it, and an adjacency reading. All 97 live spaces
+  tagged.
+* **Adjacency** = a core capability of the space is the core of some offer,
+  ignoring six capabilities marked `generic` (integration, consulting, managed
+  operation, project delivery, field engineering, compliance), which nearly
+  every offer and space shares. Before that exclusion every space read as
+  adjacent. With it, every space still is: across the 97, the only core
+  capability no offer is built on is *encryption, key management and
+  post-quantum readiness* (required as core by 14 spaces). The radar today sits
+  inside the portfolio's capability footprint, which is the gap
+  capability-seeded generation is meant to work.
+
+**Capability-seeded generation** (`radar capabilities generate`, Generate
+screen > *From capabilities*, `POST /api/generate/capabilities`):
+
+1. For each chosen capability the model sees the offers built on it and the
+   spaces already requiring it, and proposes adjacent needs: a buyer problem
+   in a named vertical and use case that neither covers, plus 2–4 plain search
+   terms. Brand names and "Orange" are stripped from the terms; searching for
+   the offer finds the offer.
+2. Each need is searched across twelve trusted sources, each term rendered
+   through the source's **own** query template: Google News, Bing, GDELT, the
+   new market-action feed (funding / M&A / partnership / launch templates),
+   OpenAlex, arXiv, Semantic Scholar, Crossref, TED (by the need's use-case CPV
+   codes), and three of the sources added this morning — Adzuna jobs, GitHub
+   and EPO patents (market pass only). Items go through the ordinary gate and
+   carry `attributes.capability`. Configured in `capabilities.scout`.
+3. Each need is answered as a written brief (`run_from_brief`) with a new
+   **adjacency floor**: a candidate whose statement is less than 0.40 similar
+   to every offer is rejected (`failed_adjacency`), beside the existing 0.70
+   rejection of restatements. 0.40 is calibrated on the 97 live spaces
+   (closest-offer similarity 0.35–0.71, median 0.50).
+4. Every need, its queries, yield and resulting spaces are recorded in the new
+   `capability_scouts` table; `radar capabilities report` measures offers,
+   spaces, needs, items stored and items clearing the 0.3 clustering bar per
+   capability.
+
+A refresh also scouts: new stage `capability_scout` (after `collect`) takes
+the three least recently scouted capabilities held by an offer, two needs each
+(`capabilities.refresh_scout`). It stores without classifying, so the items
+are gated and clustered with the rest of the refresh's intake.
+
+SearXNG / open web search was not used, for the reasons already recorded on
+`web_search` in `config/sources.yaml`.
+
+**Pilot (2026-11-30 / 12-01): business messaging and contact centre, two needs
+each. Zero spaces created, twice.**
+
+* Run 1: needs were generic ("hospital discharge teams… automated
+  messaging"). Search stored 1,552 items, 877 of them TED notices from
+  twelve months of broad use-case CPV codes; EPO dropped connections and held
+  the run overnight. Five candidates, all rejected by the critic for an
+  unbounded buyer and a generic technology.
+* Fixes: the needs prompt now applies the critic's tests (budget-holding
+  buyer segment and signer, a technology narrower than the capability, a
+  reason to act now) and returns a taxonomy technology; terms are 2–4 words
+  because the feeds search them as exact phrases; TED limited to 90 days at
+  10 notices a slice; a 180 s wall-clock deadline per source.
+* Run 2 (27 minutes): needs were sharp ("NHS acute trusts running virtual
+  wards… SMS and RCS two-way symptom reporting… signed by the Chief Nursing
+  Information Officer"). Search stored 674 items, TED down to 45. The model
+  returned an empty candidate list for all four: the retrieved evidence was
+  mostly research on remote monitoring in general, not on the specific need.
+  That is the "return nothing if the evidence does not support it" guard
+  working as designed.
+* Yield across both runs: OpenAlex 542 (89% clear the 0.3 bar), Crossref 503
+  (59%), Google News 139 (66%), Semantic Scholar 68, Adzuna 31, Bing 11,
+  market-action feed 6, arXiv 3, EPO 1, GitHub 0, GDELT 0 (timed out).
+
+The open problem is the ordering: a need specific enough to pass the critic
+is too specific for the evidence the sources return, and one general enough
+to find evidence fails the critic. See the next step proposed in the session.
+
+---
+
 ## Patents: EPO Open Patent Services
 
 **Added (2026-11-30).** The `patents` source, catalogued since the first
