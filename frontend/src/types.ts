@@ -1346,3 +1346,44 @@ export interface CapabilityPrompt {
   adjacency_floor: number | null
   scout_sources: string[]
 }
+
+/* --- Cards view (2026-12-02) ------------------------------------------------ */
+
+/** The picture chosen for a space, taken from one of its own signal pages. */
+export interface CardImage {
+  signal_id: string
+  /** Served by the radar, re-encoded: never the publisher's URL. */
+  src: string
+  publisher: string | null
+  title: string | null
+  /** A username, or 'auto' when `radar images auto` chose it. */
+  chosen_by?: string
+  chosen_at?: string
+  /** The vision judge's one-sentence reason, for an automatic choice. */
+  reason?: string | null
+}
+
+/** What a card shows beyond the list row. */
+export interface CardContent {
+  summary: string | null
+  /** The fictional customer story, without its "Fictional example:" label. */
+  story: string | null
+  reading_minutes: number | null
+  image: CardImage | null
+}
+
+export interface ImageCandidate {
+  signal_id: string
+  src: string
+  title: string | null
+  publisher: string | null
+  published_at: string | null
+}
+
+export interface ImageCandidates {
+  topic_id: string
+  scanned: number
+  skipped: number
+  candidates: ImageCandidate[]
+  chosen: CardImage | null
+}

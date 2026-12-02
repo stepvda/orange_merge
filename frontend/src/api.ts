@@ -8,6 +8,7 @@ import type {
   TopicDescription, User, TopicCapabilities, CapabilityCatalogue, CapabilityPrompt,
   ChatMessage, GenerateAnywayRequest, HypothesisRequest, ScopingOpening, ScopingTurn,
   ExploreScores, FootprintReport, Landscape, WatchItem, WatchList,
+  CardContent, CardImage, ImageCandidates,
 } from './types'
 
 const BASE = '/api'
@@ -183,6 +184,14 @@ export const api = {
   /** Removes the space and everything attached to it. Returns the impact as it
    *  stood a moment before, so the caller can say what actually went. */
   deleteTopic: (id: string) => del<DeletionReport>(`/topics/${id}`),
+
+  /* --- Cards view: summary, story and a picture from the space's own sources --- */
+  cards: () => get<{ cards: Record<string, CardContent> }>('/cards'),
+  /** Scans the space's signal pages on first call (a few seconds), cached after. */
+  imageCandidates: (id: string) => get<ImageCandidates>(`/topics/${id}/image-candidates`),
+  chooseImage: (id: string, signalId: string) =>
+    post<CardImage>(`/topics/${id}/image`, { signal_id: signalId }),
+  clearImage: (id: string) => del<{ topic_id: string; chosen: null }>(`/topics/${id}/image`),
 
   marketSize: (id: string) => get<{ topic_id: string; estimates: MarketSize[] }>(`/topics/${id}/market-size`),
 

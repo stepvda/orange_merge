@@ -1294,6 +1294,73 @@ def generate_description(topic_id: str, force: bool = Query(False)) -> dict[str,
     return description_for_topic(_db, topic_id) or {}
 
 
+# -- Cards view: summary, story and picture per space (2026-12-02) ----------------
+
+def _cover_images():
+    from .cover_images import CoverImages
+    image_dir = Path(os.getenv("RADAR_IMAGE_DIR") or (Path(_cfg.db_path).parent / "images"))
+    # The same identity ingestion uses: these are the same publishers' pages.
+    return CoverImages(_db, image_dir, _cfg.user_agent)
+
+
+def _require_topic(topic_id: str) -> None:
+    if _db.query_one("SELECT 1 FROM opportunity_spaces WHERE id = ?", (topic_id,)) is None:
+        raise HTTPException(404, f"No such topic: {topic_id}")
+
+
+class ImageChoiceIn(BaseModel):
+    signal_id: str = Field(min_length=1, max_length=96)
+
+
+@app.get("/api/cards")
+def cards() -> dict[str, Any]:
+    """Per-space card content, keyed by space id: summary, story, picture."""
+    from .cover_images import cards as card_payload
+    return {"cards": card_payload(_db)}
+
+
+@app.get("/api/topics/{topic_id}/image-candidates")
+def image_candidates(topic_id: str) -> dict[str, Any]:
+    """The pictures this space's own evidence pages offer (scans on first call)."""
+    _require_topic(topic_id)
+    return _cover_images().candidates(topic_id)
+
+
+@app.post("/api/topics/{topic_id}/image")
+def choose_image(topic_id: str, body: ImageChoiceIn, request: Request) -> dict[str, Any]:
+    _require_topic(topic_id)
+    try:
+        return _cover_images().choose(topic_id, body.signal_id, _username(request))
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.delete("/api/topics/{topic_id}/image")
+def clear_image(topic_id: str) -> dict[str, Any]:
+    _require_topic(topic_id)
+    _cover_images().clear(topic_id)
+    return {"topic_id": topic_id, "chosen": None}
+
+
+@app.get("/api/signal-images/{signal_id}")
+def signal_image(signal_id: str) -> Response:
+    """The picture a signal's page declares, re-encoded and cached on disk."""
+    service = _cover_images()
+    image_url = service.image_url_for_signal(signal_id)
+    path = service.image_file(image_url) if image_url else None
+    if path is None:
+        raise HTTPException(404, "No picture for this source")
+    # Re-encoded JPEG, never the publisher's bytes; the headers make sure it is
+    # only ever treated as one even if somebody opens the URL directly.
+    return FileResponse(path, media_type="image/jpeg", headers={
+        "Cache-Control": "private, max-age=604800",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'",
+    })
+
+
 @app.get("/api/topics/{topic_id}/capabilities")
 def topic_capabilities(topic_id: str) -> dict[str, Any]:
     """The capabilities a space requires, joined to the offers that rely on each."""

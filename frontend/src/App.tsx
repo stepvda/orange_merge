@@ -11,6 +11,7 @@ import { HelpButton, HelpModal } from './components/Help'
 import { countryNames } from './geo'
 import GenerateScreen from './components/Generate'
 import SpaceFullscreen from './components/Fullscreen'
+import CardsView from './components/Cards'
 import { AdminContext } from './admin'
 import PlannerScreen from './components/Planner'
 import ScoreExplainModal from './components/ScoreExplain'
@@ -23,7 +24,7 @@ import TaxonomyWatch from './components/TaxonomyWatch'
 import { useAnnounce } from './components/Announcer'
 import {
   IconAutoTheme, IconBars, IconBoard, IconCalendar,
-  IconCoverageGrid, IconDoc, IconList, IconMoon, IconPanel, IconPerson, IconRadar,
+  IconCards, IconCoverageGrid, IconDoc, IconList, IconMoon, IconPanel, IconPerson, IconRadar,
   IconRoute, IconSignOut, IconSpark, IconSun, IconWhitespace, IconExplore, IconMindmap,
 } from './components/Icons'
 import { formatEur } from './components/MarketSize'
@@ -31,13 +32,13 @@ import { api, setSessionEndedHandler } from './api'
 import type { Coverage, FilterState, Meta, RadarView, SessionInfo, SortId, Topic, User } from './types'
 import { EMPTY_FILTERS } from './types'
 
-type Tab = 'radar' | 'list' | 'brief' | 'detail' | 'workflow' | 'analytics' | 'explore' | 'whitespace' | 'coverage' | 'portfolio'
+type Tab = 'radar' | 'list' | 'cards' | 'brief' | 'detail' | 'workflow' | 'analytics' | 'explore' | 'whitespace' | 'coverage' | 'portfolio'
 
-/** Radar and List are ONE view rendered two ways — the same set of spaces,
- *  plotted against the two axes or laid out as rows — so they are boxed
- *  together. Which of the two you want is a rendering preference; the tabs
- *  after them are different questions about the corpus. */
-const RANKED_TABS: readonly Tab[] = ['radar', 'list'] as const
+/** Radar, List and Cards are ONE view rendered three ways — the same set of
+ *  spaces, plotted against the two axes, laid out as rows, or set as article
+ *  previews — so they are boxed together. Which you want is a rendering
+ *  preference; the tabs after them are different questions about the corpus. */
+const RANKED_TABS: readonly Tab[] = ['radar', 'list', 'cards'] as const
 const OTHER_TABS: readonly Tab[] = ['brief', 'analytics', 'explore', 'whitespace', 'coverage', 'portfolio'] as const
 
 /** Tabs only an admin sees (the server refuses their data to anyone else). */
@@ -51,13 +52,13 @@ const ADMIN_SORTS: ReadonlySet<string> = new Set(['attractiveness', 'right_to_wi
    at it. It is rendered in that tray. */
 
 const TAB_LABELS: Record<Tab, string> = {
-  radar: 'Radar', list: 'List', brief: 'Brief', detail: 'Detail',
+  radar: 'Radar', list: 'List', cards: 'Cards', brief: 'Brief', detail: 'Detail',
   workflow: 'Workflow', analytics: 'Analytics', explore: 'Explore', whitespace: 'White space', coverage: 'Coverage',
   portfolio: 'Portfolio',
 }
 
 const TAB_ICONS: Record<Tab, (props: { className?: string }) => JSX.Element> = {
-  radar: IconRadar, list: IconList, brief: IconDoc, detail: IconPanel,
+  radar: IconRadar, list: IconList, cards: IconCards, brief: IconDoc, detail: IconPanel,
   workflow: IconBoard, analytics: IconBars, explore: IconExplore, whitespace: IconWhitespace, coverage: IconCoverageGrid,
   portfolio: IconMindmap,
 }
@@ -536,7 +537,7 @@ function RadarApp({ user, minPasswordLength, onSignedOut, onUserChanged }: Radar
     )
   }, [tab, generating, fullscreen, planner, openTab])
 
-  const filtersApply = tab === 'radar' || tab === 'list' || tab === 'whitespace'
+  const filtersApply = tab === 'radar' || tab === 'list' || tab === 'cards' || tab === 'whitespace'
 
   const activeFilterCount = useMemo(
     () => filters.vertical.length + filters.domain.length + filters.svp.length + filters.persona.length
@@ -802,7 +803,10 @@ function RadarApp({ user, minPasswordLength, onSignedOut, onUserChanged }: Radar
 
       <div className="layout" ref={layoutRef}
            hidden={generating || planner || (fullscreen && Boolean(selected))}
-           data-detail={detailHidden ? 'hidden' : undefined}
+           // Cards open straight into full screen, so a side pane beside them
+           // would only ever say "select a topic". Their width goes to the cards;
+           // the saved preference is left alone for the other tabs.
+           data-detail={tab === 'cards' ? 'none' : detailHidden ? 'hidden' : undefined}
            style={{
              ['--filters-w' as any]: `${layout.filtersCollapsed ? FILTERS_COLLAPSED : FILTERS_WIDTH}px`,
              ['--detail-w' as any]: `${layout.detailWidth}px`,
@@ -839,7 +843,7 @@ function RadarApp({ user, minPasswordLength, onSignedOut, onUserChanged }: Radar
                 {!filtersApply && (
                   <p className="filters-inert">
                     This view is portfolio-wide — it answers “where is the radar as a whole”, so it
-                    ignores the filters below on purpose. Switch to Radar, List or White space to
+                    ignores the filters below on purpose. Switch to Radar, List, Cards or White space to
                     apply them.
                   </p>
                 )}
@@ -1000,6 +1004,27 @@ function RadarApp({ user, minPasswordLength, onSignedOut, onUserChanged }: Radar
                     </div>
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {tab === 'cards' && (
+            <div className="panel">
+              <div className="panel-head">
+                <h2>Opportunity spaces</h2>
+                <span className="sub">
+                  {view ? view.total_matching : '…'} opportunity space{view?.total_matching === 1 ? '' : 's'} match the filters
+                  {' · ordered by '}{(meta.sorts ?? []).find((s2) => s2.id === sort)?.label?.toLowerCase()}
+                </span>
+                <span className="spacer" />
+                {sortControl}
+              </div>
+              <div className="panel-body">
+                {/* A card opens straight into full screen: the card is the
+                    preview, and the side pane would be a second preview. */}
+                <CardsView topics={shown} selectedId={selected} refreshKey={refreshKey}
+                           active={!fullscreen} loading={viewLoading}
+                           onOpen={(id) => { setSelected(id); setFullscreen(true) }} />
               </div>
             </div>
           )}

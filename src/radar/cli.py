@@ -243,6 +243,20 @@ def main(argv: list[str] | None = None) -> int:
                           help="Drop EU member states from spaces that also list EU")
     geos.add_argument("--apply", action="store_true", help="Write the change (default: dry run)")
 
+    images = sub.add_parser("images", help="Card pictures for the Cards view")
+    images_sub = images.add_subparsers(dest="images_command", required=True)
+    img_auto = images_sub.add_parser(
+        "auto", help="Pick a fitting picture per space from its own sources, judged by a vision model")
+    img_auto.add_argument("--apply", action="store_true", help="Store the choices (default: dry run)")
+    img_auto.add_argument("--topics", default=None, help="Comma-separated space ids (default: every live space)")
+    img_auto.add_argument("--limit", type=int, default=None)
+    img_auto.add_argument("--force", action="store_true",
+                          help="Judge again spaces that already have an automatic choice "
+                               "(a person's choice is never replaced)")
+    img_auto.add_argument("--min-fit", choices=("good", "acceptable"), default="good",
+                          help="Lowest verdict a picture may have to be chosen (default: good)")
+    img_auto.add_argument("--show-ratings", action="store_true", help="Print the verdict on every picture")
+
     brief = sub.add_parser("brief", help="Render the sales/presales PDF brief (FR-18)")
     brief.add_argument("topic_id", nargs="?", default=None)
     brief.add_argument("--all", action="store_true", help="Every topic that has a description")
@@ -585,6 +599,40 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({k: result[k] for k in ("considered", "out_of_scope", "applied")}, indent=2))
         if args.action == "review" and result["out_of_scope"]:
             print("Nothing changed. Run `radar scope apply` to move these to the 'rejected' state.")
+        return 0
+
+    if args.command == "images":
+        import os
+        from .cover_images import CoverImages, auto_choose
+        # The picture tables post-date most databases, and the CLI may run
+        # before the server has ever created them. Idempotent.
+        db.init_schema()
+        service = CoverImages(db, Path(os.getenv("RADAR_IMAGE_DIR") or (Path(cfg.db_path).parent / "images")),
+                              cfg.user_agent)
+        llm = LLMClient(max_retries=cfg.settings["llm"]["max_retries"])
+        if args.topics:
+            ids = [t.strip() for t in args.topics.split(",") if t.strip()]
+        else:
+            ids = [r["id"] for r in db.query(
+                "SELECT id FROM opportunity_spaces WHERE merged_into IS NULL "
+                "AND state IN ('active','watchlist','fading') ORDER BY id")]
+        if args.limit:
+            ids = ids[: args.limit]
+        counts: dict[str, int] = {}
+        for n, topic_id in enumerate(ids, 1):
+            try:
+                result = auto_choose(service, llm, topic_id, apply=args.apply, force=args.force,
+                                     min_fit=args.min_fit)
+            except Exception as exc:  # noqa: BLE001 — one space failing must not stop the run
+                result = {"topic_id": topic_id, "outcome": "error", "reason": str(exc)[:200]}
+            counts[result["outcome"]] = counts.get(result["outcome"], 0) + 1
+            pick = (f" -> {result['signal_id']} ({result.get('fit')})" if result.get("signal_id") else "")
+            print(f"[{n}/{len(ids)}] {topic_id}: {result['outcome']}{pick} - {result.get('reason', '')}",
+                  flush=True)
+            if args.show_ratings:
+                for r in result.get("ratings", []):
+                    print(f"      {r.get('fit', '?'):>10}  {r.get('kind') or '':<12} {r.get('signal_id')}  {r.get('why')}")
+        print(json.dumps(counts), "" if args.apply else "(dry run; add --apply to store the choices)")
         return 0
 
     if args.command == "tidy-geographies":

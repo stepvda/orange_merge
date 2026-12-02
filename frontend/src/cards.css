@@ -1,0 +1,257 @@
+/* Cards view (components/Cards.tsx): opportunity spaces as article previews.
+ *
+ * Two columns, and a card height of half the visible pane, so about four cards
+ * are on screen at once: enough to compare, few enough that each one is read
+ * rather than scanned. Everything here uses the theme tokens, so both themes
+ * come for free; the only literal colours are the white strokes on the covers,
+ * which always sit on a saturated fill.
+ */
+
+.sc-progress {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin: 0 2px 14px; font-size: 12.5px; color: var(--text-secondary);
+}
+.sc-progress b { color: var(--text-primary); }
+.sc-progress-bar {
+  flex: 0 1 200px; height: 4px; border-radius: 999px; background: var(--grid); overflow: hidden;
+}
+.sc-progress-bar > span {
+  display: block; height: 100%; background: var(--accent); border-radius: inherit;
+  transition: width .5s cubic-bezier(.2, .7, .2, 1);
+}
+.sc-warn { font-size: 12px; color: var(--status-warning); margin: 0 2px 12px; }
+
+/* Columns follow the width of the pane, not the window: with the filters and
+   the detail pane open, a wide window can still leave a narrow middle. */
+.sc-wrap { container: sc / inline-size; }
+.sc-grid {
+  display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr);
+  max-width: 1480px; margin: 0 auto;
+}
+/* One column (phone, or a squeezed pane): a card is most of the screen tall,
+   so the story has room. */
+.sc-card { height: clamp(400px, 64vh, 540px); }
+/* Two columns at most: a third would make each card a thumbnail again. Each
+   card is half the visible pane tall, so two rows — four cards — fit on screen. */
+@container sc (min-width: 740px) {
+  .sc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sc-card { height: clamp(340px, calc((100vh - var(--topbar-h) - 150px) / 2), 480px); }
+}
+
+/* Cards open in full screen, so the detail pane is not drawn beside them.
+   Above the phone breakpoint only: below 860px the theme already stacks the
+   layout into one column, and this must not undo that. */
+@media (min-width: 861px) {
+  .layout.layout[data-detail="none"] { grid-template-columns: var(--filters-w) minmax(0, 1fr); }
+}
+.layout[data-detail="none"] .pane-splitter,
+.layout[data-detail="none"] .detail-pane,
+.layout[data-detail="none"] .detail-restore { display: none; }
+
+/* ---------- the card ---------- */
+
+.sc-card {
+  --pad: 18px;
+  position: relative;
+  display: flex; flex-direction: column;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  transition: transform .22s cubic-bezier(.2, .7, .2, 1), box-shadow .22s, border-color .22s;
+  animation: sc-rise .5s cubic-bezier(.2, .7, .2, 1) both;
+  animation-delay: calc(var(--i, 0) * 45ms);
+}
+/* A thin accent edge appears on hover: the card says "open me" before the
+   pointer reaches the title. */
+.sc-card::before {
+  content: ''; position: absolute; inset: 0 0 auto 0; height: 3px;
+  background: var(--accent); transform: scaleX(0); transform-origin: left;
+  transition: transform .3s cubic-bezier(.2, .7, .2, 1);
+}
+.sc-card:hover, .sc-card:focus-within {
+  transform: translateY(-3px);
+  border-color: var(--border-strong);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, .06), 0 14px 32px rgba(0, 0, 0, .12);
+}
+.sc-card:hover::before, .sc-card:focus-within::before { transform: scaleX(1); }
+.sc-card[data-selected] { border-color: var(--accent); }
+
+@keyframes sc-rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* Two parts. The head holds the picture, floated, so the kicker, the title and
+   the summary wrap around it rather than sitting beside an empty gutter; it is
+   a flow root so the float never leaks into the story. The story takes
+   whatever height is left — on every card, at every size — so it is never the
+   part that gets squeezed out. */
+.sc-flow {
+  flex: 1 1 auto; min-height: 0; overflow: hidden;
+  display: flex; flex-direction: column;
+  padding: var(--pad) var(--pad) 0;
+}
+.sc-head { display: flow-root; flex: 0 0 auto; }
+
+/* ---------- the picture: top right, never more than a fifth of the card ----------
+ * Width at most 36% of the card (and 190px), at 4:3. On the smallest card
+ * (360×320) that is 130×97 — 11% of the area; on the largest (740×470) it is
+ * 190×142 — 8%. The 20% ceiling is never approached. */
+.sc-media {
+  float: right; position: relative;
+  width: clamp(96px, 36%, 190px); aspect-ratio: 4 / 3;
+  margin: 2px 0 10px 16px;
+  border-radius: 10px; overflow: hidden;
+  shape-outside: inset(0 0 0 0 round 10px); shape-margin: 6px;
+  background: var(--surface-0);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+}
+.sc-media img, .sc-cover {
+  display: block; width: 100%; height: 100%; object-fit: cover;
+  transition: transform .6s cubic-bezier(.2, .7, .2, 1);
+}
+.sc-card:hover .sc-media img, .sc-card:hover .sc-cover { transform: scale(1.05); }
+.sc-credit {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  padding: 10px 6px 3px; font-size: 9.5px; line-height: 1.2; color: #fff;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .6));
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* Above the card-wide link, so choosing a picture never opens the space. */
+.sc-pick {
+  position: absolute; top: 6px; right: 6px; z-index: 2;
+  width: 28px; height: 28px; padding: 5px; border-radius: 999px;
+  border: none; background: rgba(0, 0, 0, .55); color: #fff; cursor: pointer;
+  opacity: 0; transition: opacity .2s;
+}
+.sc-pick svg { width: 100%; height: 100%; display: block; }
+.sc-card:hover .sc-pick, .sc-pick:focus-visible { opacity: 1; }
+.sc-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (hover: none) { .sc-pick { opacity: .85; } }
+
+/* ---------- the words ---------- */
+
+.sc-kicker {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 0 0 6px; font-size: 10.5px; font-weight: 700;
+  letter-spacing: .09em; text-transform: uppercase; color: var(--accent-text);
+}
+.sc-new {
+  padding: 1px 7px; border-radius: 999px; letter-spacing: .06em;
+  background: var(--accent); color: var(--accent-ink);
+}
+.sc-read { color: var(--text-muted); font-weight: 600; letter-spacing: .04em; }
+
+.sc-title {
+  margin: 0 0 8px; font-size: 18px; line-height: 1.28; font-weight: 700;
+  letter-spacing: -.012em; color: var(--text-primary); text-wrap: pretty;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden;
+}
+.sc-link { color: inherit; text-decoration: none; }
+/* The whole card is the link's hit area; the title stays the accessible name. */
+.sc-link::after { content: ''; position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
+.sc-link:focus-visible { outline: none; }
+.sc-card:has(.sc-link:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.sc-card:hover .sc-title { color: var(--accent-text); }
+.sc-card[data-read] .sc-title { color: var(--text-secondary); }
+
+.sc-summary {
+  margin: 0 0 12px; font-size: 13.5px; line-height: 1.55; color: var(--text-secondary);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+
+/* The story is set apart — a different voice, in a serif, behind an accent
+   rule — because it IS different: a person, not a market. It is cut mid-flow on
+   purpose; the footer invites the reader to finish it. */
+.sc-story {
+  flex: 1 1 auto; min-height: 3.2em; overflow: hidden;
+  display: flex; flex-direction: column;
+  margin: 0 0 2px; padding: 2px 0 0 14px;
+  border-left: 3px solid var(--accent);
+}
+.sc-story-label {
+  display: block; margin-bottom: 3px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--text-muted);
+}
+.sc-story-label i { font-style: normal; font-weight: 500; letter-spacing: .04em; text-transform: none; }
+.sc-story p {
+  margin: 0; font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  font-style: italic; font-size: 14.5px; line-height: 1.55; color: var(--text-primary);
+  flex: 1 1 auto; min-height: 0; overflow: hidden;
+  /* Fades out rather than stopping on an ellipsis: the story visibly carries
+     on past the edge, and the footer says where to read the rest. */
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.6em), transparent);
+          mask-image: linear-gradient(to bottom, #000 calc(100% - 2.6em), transparent);
+}
+.sc-story p::before { content: '“'; }
+
+/* ---------- footer: three chips and the invitation ---------- */
+
+.sc-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px var(--pad) 14px; flex-wrap: wrap;
+}
+.sc-chips { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
+/* Under the card-wide link on purpose: a click anywhere on the card opens it. */
+.sc-chip {
+  display: inline-flex; align-items: baseline; gap: 3px;
+  padding: 3px 9px; border-radius: 999px; font-size: 11.5px;
+  background: var(--surface-0); border: 1px solid var(--border); color: var(--text-secondary);
+  white-space: nowrap;
+}
+.sc-chip b { color: var(--text-primary); font-weight: 700; }
+.sc-chip-now {
+  border-color: var(--status-good); color: var(--status-good); font-weight: 600;
+  background: color-mix(in srgb, var(--status-good) 9%, transparent);
+}
+.sc-cta {
+  margin-left: auto; font-size: 12.5px; font-weight: 700; color: var(--accent-text);
+  white-space: nowrap;
+}
+.sc-min { color: var(--text-muted); font-weight: 600; letter-spacing: .06em; }
+.sc-min::before { content: '·'; margin-right: 8px; }
+.sc-arrow { display: inline-block; margin-left: 6px; transition: transform .22s cubic-bezier(.2, .7, .2, 1); }
+.sc-card:hover .sc-arrow { transform: translateX(4px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .sc-card, .sc-card::before, .sc-media img, .sc-cover, .sc-arrow, .sc-progress-bar > span {
+    animation: none; transition: none;
+  }
+  .sc-card:hover, .sc-card:focus-within { transform: none; }
+  .sc-card:hover .sc-media img, .sc-card:hover .sc-cover { transform: none; }
+}
+
+/* ---------- the picture picker ---------- */
+
+.sc-picker { max-width: 760px; }
+.sc-picker-statement { color: var(--text-primary); font-weight: 600; }
+.sc-picker-note { font-size: 12px; color: var(--text-muted); }
+.sc-picker-error { color: var(--status-serious); }
+.sc-picker-grid {
+  display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+}
+.sc-option {
+  display: flex; flex-direction: column; gap: 6px; padding: 6px; text-align: left;
+  border: 2px solid var(--border); border-radius: 10px; background: var(--surface-2);
+  cursor: pointer; font: inherit; color: inherit;
+}
+.sc-option:hover:not(:disabled) { border-color: var(--border-strong); }
+.sc-option[aria-pressed="true"] { border-color: var(--accent); }
+.sc-option:disabled { cursor: progress; }
+.sc-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sc-option-img {
+  position: relative; display: block; aspect-ratio: 4 / 3; border-radius: 6px; overflow: hidden;
+  background: var(--surface-0);
+}
+.sc-option-img img, .sc-option-img svg { display: block; width: 100%; height: 100%; object-fit: cover; }
+.sc-option-busy {
+  position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .35);
+}
+.sc-option-cap {
+  font-size: 11px; line-height: 1.35; color: var(--text-muted);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+.sc-option-cap b { display: block; color: var(--text-primary); font-size: 11.5px; }

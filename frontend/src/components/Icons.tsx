@@ -207,6 +207,12 @@ export const IconList = svg(<>
   <path d="M4.6 6.5h.01M4.6 12h.01M4.6 17.5h.01" />
 </>)
 
+/** Cards — article previews, two by two. */
+export const IconCards = svg(<>
+  <rect x="3.5" y="3.5" width="7.5" height="7.5" rx="1.6" /><rect x="13" y="3.5" width="7.5" height="7.5" rx="1.6" />
+  <rect x="3.5" y="13" width="7.5" height="7.5" rx="1.6" /><rect x="13" y="13" width="7.5" height="7.5" rx="1.6" />
+</>)
+
 /** Analytics — a measured portfolio, so bars rather than a trend line. */
 export const IconBars = svg(<>
   <path d="M3.6 20.4h16.8" /><path d="M7 20.4v-6.2M12 20.4V6.8M17 20.4v-9.4" />

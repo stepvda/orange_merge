@@ -227,7 +227,14 @@ class LLMClient:
         json_mode: bool = False,
         max_tokens: int = 4000,
         apply_no_numbers_rule: bool = True,
+        images: list[bytes] | None = None,
     ) -> LLMResponse:
+        """One chat completion.
+
+        `images` (JPEG bytes) are sent after the text, in order, as OpenAI-style
+        image parts at low detail; the prompt refers to them by position. Only
+        the card-image judge uses them, and only a vision model can answer.
+        """
         model = self.strong_model if strong else self.cheap_model
         if apply_no_numbers_rule:
             system = system + NO_NUMBERS_RULE
@@ -239,9 +246,18 @@ class LLMClient:
         if self.provider == "mock":
             return self._mock(system, user, model, json_mode)
 
+        user_content: Any = user
+        if images:
+            import base64
+            user_content = [{"type": "text", "text": user}] + [
+                {"type": "image_url", "image_url": {
+                    "url": "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii"),
+                    "detail": "low"}}
+                for data in images
+            ]
         kwargs: dict[str, Any] = {
             "model": model,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user_content}],
         }
         if _is_reasoning_model(model):
             # GPT-5 / o-series reject `max_tokens` and any non-default temperature.

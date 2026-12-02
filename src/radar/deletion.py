@@ -72,6 +72,7 @@ DEPENDENTS: tuple[tuple[str, str, str], ...] = (
     ("topic_competitor_analysis", "opportunity_id", "competitor comparisons"),
     ("topic_briefs", "opportunity_id", "sales briefs"),
     ("topic_collateral", "opportunity_id", "pre-sales collateral"),
+    ("topic_images", "opportunity_id", "card image choices"),
     ("plan_selections", "opportunity_id", "places in a portfolio plan"),
 )
 

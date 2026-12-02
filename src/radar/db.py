@@ -752,6 +752,34 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
+
+-- ---------------------------------------------------------------------------
+-- Card images (2026-12-02). The Cards view shows one picture per space, chosen
+-- by a person from the pictures its own evidence pages publish (og:image).
+--
+-- `signal_images` is a cache of what each signal's page offered, including
+-- "nothing" — a page is asked once, not every time someone opens the picker.
+-- `topic_images` is the choice. The image URL is copied onto it so the choice
+-- survives the cache being cleared; bytes live on disk, never in a row (DR-08).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS signal_images (
+    signal_id       TEXT PRIMARY KEY REFERENCES signals(id) ON DELETE CASCADE,
+    page_url        TEXT,                      -- where the page ended up after redirects
+    image_url       TEXT,                      -- NULL when the page offered none
+    status          TEXT NOT NULL,             -- ok | none | skipped | error
+    fetched_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_signal_images_url ON signal_images(image_url);
+
+CREATE TABLE IF NOT EXISTS topic_images (
+    opportunity_id  TEXT PRIMARY KEY REFERENCES opportunity_spaces(id) ON DELETE CASCADE,
+    signal_id       TEXT NOT NULL,
+    image_url       TEXT NOT NULL,
+    chosen_by       TEXT NOT NULL,             -- a username, or 'auto' for `radar images auto`
+    chosen_at       TEXT NOT NULL,
+    fit             TEXT,                      -- the judge's verdict on an automatic choice
+    reason          TEXT                       -- and its one-sentence why, for the record
+);
 """
 
 #: Columns added after the first release. SQLite's CREATE TABLE IF NOT EXISTS
@@ -762,6 +790,9 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
 MIGRATIONS: list[tuple[str, str, str]] = [
     # (table, column, DDL fragment)
     ("topic_briefs", "brief_schema", "TEXT"),
+    # Card images: the judge's verdict on an automatic choice (2026-12-02).
+    ("topic_images", "fit", "TEXT"),
+    ("topic_images", "reason", "TEXT"),
     # The Planner's exported PDF. Kept on the plan row rather than in its own
     # table because a plan is immutable once computed — its id is a fingerprint
     # of its inputs — so there is only ever one report per plan.
